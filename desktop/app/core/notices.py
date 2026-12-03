@@ -1,12 +1,23 @@
 """Notices (공지사항) kept in one Excel file in the Drive folder.
 
 The file is an ordinary sheet people can also open in Excel:
-ID | 날짜 | 제목 | 내용 | 작성자 | 중요 | 열람
-열람 lists who has read the notice, comma separated.
+ID | 날짜 | 제목 | 내용 | 작성자 | 중요 | 열람 | 투표 | 투표 결과 | 투표 참여
+열람 lists who has read the notice, comma separated (marked when someone opens it).
+투표 (optional poll): "공개 · 여러 개 · 마감 2026-12-05 18:00 | 선택지 1 | 선택지 2"
+투표 결과: one ballot per voter, "열쇠=1,3 | 열쇠=2" (choices count from 1). The 열쇠 is the
+voter's name in a public poll; in an anonymous one (무기명) it is a short HMAC of the notice
+id and the name made with the lab's vote key (settings file, `notice_vote.key`), so the sheet
+does not show who chose what but the same person can still change their vote from any device.
+투표 참여 lists who has voted (also for anonymous polls).
+The web app (webapp/server/Notices.gs) reads and writes the same format.
 It is not shown as an inventory category.
 """
 from __future__ import annotations
 
+import hashlib
+import hmac
+import re
+import secrets
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -15,7 +26,115 @@ from pathlib import Path
 from .importer import clean_text
 
 NOTICE_NAME = "공지사항.xlsx"
-HEADERS = ["ID", "날짜", "제목", "내용", "작성자", "중요", "열람"]
+HEADERS = ["ID", "날짜", "제목", "내용", "작성자", "중요", "열람", "투표", "투표 결과", "투표 참여"]
+VOTE_SETTING = "notice_vote"  # shared setting {"key": ...}: the lab's key for anonymous ballots
+_DEADLINE = re.compile(r"(\d{4}-\d{2}-\d{2}) (\d{1,2}):(\d{2})")
+
+
+class VoteError(ValueError):
+    """A vote that can't be saved (closed, or the poll changed); the message is for people."""
+
+
+@dataclass
+class Poll:
+    options: list[str] = field(default_factory=list)
+    anonymous: bool = False
+    multi: bool = False
+    deadline: str = ""  # "YYYY-MM-DD HH:MM" (Korea time) or ""
+    ballots: dict[str, list[int]] = field(default_factory=dict)  # voter key -> 0-based choices
+    voters: list[str] = field(default_factory=list)
+
+    # -- text in the sheet --
+    def spec_text(self) -> str:
+        head = ["무기명" if self.anonymous else "공개", "여러 개" if self.multi else "하나만"]
+        if self.deadline:
+            head.append("마감 " + self.deadline)
+        return " | ".join([" · ".join(head)] + [clean_option(o) for o in self.options])
+
+    def ballots_text(self) -> str:
+        return " | ".join(f"{k}={','.join(str(c + 1) for c in v)}" for k, v in self.ballots.items() if v)
+
+    @classmethod
+    def parse(cls, spec: str, ballots: str = "", voters: str = "") -> "Poll | None":
+        parts = [p.strip() for p in (spec or "").split("|")]
+        if len(parts) < 2:
+            return None
+        head = parts[0]
+        m = _DEADLINE.search(head)
+        poll = cls([p for p in parts[1:] if p], "무기명" in head, "여러" in head,
+                   f"{m.group(1)} {int(m.group(2)):02d}:{m.group(3)}" if m else "")
+        for chunk in (ballots or "").split("|"):
+            key, eq, nums = chunk.strip().rpartition("=")
+            if not eq or not key.strip():
+                continue
+            picks = []
+            for x in nums.split(","):
+                x = x.strip()
+                if x.isdigit() and 0 < int(x) <= len(poll.options) and int(x) - 1 not in picks:
+                    picks.append(int(x) - 1)
+            if picks:
+                poll.ballots[key.strip()] = picks
+        poll.voters = split_names(voters)
+        return poll
+
+    # -- reading --
+    def closed(self, now: str | None = None) -> bool:
+        now = now or datetime.now().strftime("%Y-%m-%d %H:%M")
+        return bool(self.deadline) and now >= self.deadline
+
+    def counts(self) -> list[int]:
+        out = [0] * len(self.options)
+        for picks in self.ballots.values():
+            for c in picks:
+                if 0 <= c < len(out):
+                    out[c] += 1
+        return out
+
+    def names_for(self, choice: int) -> list[str]:
+        """Who chose it (public polls only; anonymous ballots carry no names)."""
+        if self.anonymous:
+            return []
+        return [k for k, v in self.ballots.items() if choice in v]
+
+    def has_ballots(self) -> bool:
+        return any(self.ballots.values())
+
+
+def clean_option(text: str) -> str:
+    return " ".join((text or "").replace("|", "/").split())[:100]
+
+
+def ballot_key(notice_id: str, name: str, lab_key: str) -> str:
+    """The anonymous ballot key: the same for a person on every device, unreadable without the lab key."""
+    msg = f"{notice_id}\n{name.strip()}".encode()
+    return hmac.new(lab_key.encode(), msg, hashlib.sha256).hexdigest()[:8]
+
+
+def new_lab_key() -> str:
+    return secrets.token_hex(16)
+
+
+def voter_key(notice: "Notice", name: str, lab_key: str) -> str:
+    if notice.poll is not None and notice.poll.anonymous:
+        if not lab_key:
+            raise VoteError("무기명 투표 열쇠가 아직 없습니다. 잠시 뒤에 다시 해 주세요.")
+        return ballot_key(notice.id, name, lab_key)
+    return name.strip()
+
+
+def merge_poll(old: "Poll | None", new: "Poll | None") -> "Poll | None":
+    """A poll as edited in the writing screen, keeping the ballots. Once someone has voted,
+    the kind (공개/무기명, 하나만/여러 개) and the existing choices stay; only new choices
+    and the deadline change."""
+    if old is None or not old.has_ballots():
+        if new is not None and old is not None:
+            new.ballots, new.voters = {}, []
+        return new
+    if new is None:
+        raise VoteError("이미 투표한 사람이 있어서 투표를 뗄 수 없습니다.")
+    if new.options[:len(old.options)] != old.options:
+        raise VoteError("이미 투표한 사람이 있어서 기존 선택지는 바꾸거나 지울 수 없습니다. 새 선택지만 더할 수 있어요.")
+    return Poll(new.options, old.anonymous, old.multi, new.deadline, dict(old.ballots), list(old.voters))
 
 
 @dataclass
@@ -27,6 +146,7 @@ class Notice:
     author: str = ""
     pinned: bool = False
     readers: list[str] = field(default_factory=list)
+    poll: Poll | None = None
 
     def read_by(self, name: str) -> bool:
         return bool(name) and name in self.readers
@@ -54,7 +174,8 @@ def read_notices(path: Path) -> list[Notice]:
             continue
         out.append(Notice(get(r, "ID") or uuid.uuid4().hex[:8], get(r, "날짜"), get(r, "제목"), get(r, "내용"),
                           get(r, "작성자"), get(r, "중요").strip().lower() in ("o", "y", "yes", "true", "1", "중요", "★"),
-                          split_names(get(r, "열람"))))
+                          split_names(get(r, "열람")),
+                          Poll.parse(get(r, "투표"), get(r, "투표 결과"), get(r, "투표 참여"))))
     return sort_notices(out)
 
 
@@ -92,8 +213,10 @@ def write_notices(path: Path, notices: list[Notice]) -> None:
     for c in ws[1]:
         c.font = Font(bold=True)
     for n in sort_notices(notices):
-        ws.append([n.id, n.date, n.title, n.body, n.author, "★" if n.pinned else "", ", ".join(n.readers)])
-    for col, width in zip("ABCDEFG", (10, 17, 40, 80, 12, 6, 30)):
+        p = n.poll
+        ws.append([n.id, n.date, n.title, n.body, n.author, "★" if n.pinned else "", ", ".join(n.readers),
+                   p.spec_text() if p else "", p.ballots_text() if p else "", ", ".join(p.voters) if p else ""])
+    for col, width in zip("ABCDEFGHIJ", (10, 17, 40, 80, 12, 6, 30, 40, 30, 30)):
         ws.column_dimensions[col].width = width
     for row in ws.iter_rows(min_row=2):
         row[3].alignment = Alignment(wrap_text=True, vertical="top")
@@ -141,10 +264,56 @@ class NoticeBoard:
         return self.file.dirty()
 
     def _save(self, change) -> list[Notice]:
-        return self.file.edit(lambda ns: sort_notices(change(ns)))
+        import copy
+        change(copy.deepcopy(self.notices))  # raises VoteError for the person, before anything is queued
+
+        def apply(ns):
+            try:
+                return sort_notices(change(copy.deepcopy(ns)))
+            except VoteError:  # replayed onto a newer copy that no longer allows it: drop this edit
+                return ns
+        return self.file.edit(apply)
 
     def upsert(self, notice: Notice) -> list[Notice]:
-        return self._save(lambda ns: [n for n in ns if n.id != notice.id] + [notice])
+        """Save a written or edited notice. Ballots already cast are kept from the newest copy."""
+        def change(ns):
+            import copy
+            new = copy.deepcopy(notice)
+            old = next((n for n in ns if n.id == new.id), None)
+            new.poll = merge_poll(old.poll if old else None, new.poll)
+            if old is not None:
+                new.readers = list(dict.fromkeys(old.readers + new.readers))
+            return [n for n in ns if n.id != new.id] + [new]
+        return self._save(change)
+
+    def vote(self, notice_id: str, name: str, choices: list[int], lab_key: str = "",
+             now: str | None = None) -> list[Notice]:
+        """Cast, change (choices) or take back (empty choices) `name`'s vote, until the deadline."""
+        name = (name or "").strip()
+        if not name:
+            raise VoteError("설정에서 내 이름(보내는 사람 이름)을 먼저 적어 주세요.")
+
+        def change(ns):
+            n = next((x for x in ns if x.id == notice_id), None)
+            if n is None:
+                raise VoteError("그 사이에 지워진 공지입니다.")
+            p = n.poll
+            if p is None:
+                raise VoteError("투표가 없는 공지입니다.")
+            if p.closed(now):
+                raise VoteError("마감된 투표입니다.")
+            picks = [c for c in dict.fromkeys(choices) if 0 <= c < len(p.options)]
+            if not p.multi:
+                picks = picks[-1:]
+            key = voter_key(n, name, lab_key)
+            p.ballots.pop(key, None)
+            if picks:
+                p.ballots[key] = picks
+            p.voters = [v for v in p.voters if v != name] + ([name] if picks else [])
+            if name not in n.readers:
+                n.readers.append(name)
+            return ns
+        return self._save(change)
 
     def set_read(self, notice_id: str, name: str, read: bool = True) -> list[Notice]:
         def change(ns):
