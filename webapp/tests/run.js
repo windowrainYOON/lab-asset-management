@@ -614,5 +614,23 @@ test('widget: today only, short fields', () => {
   assert.deepStrictEqual([r.mine, r.late, r.items.map(i => i.title)], ['', '', ['공초점 현미경']]);
 });
 
+test('widget: things to do first (orders · requests · events · reservations · notices)', () => {
+  const h = fresh({ props: { DB_SHEET_ID: 'DBX', ALLOW_PLAIN_TAP: '1' }, now: '2026-11-12T09:00:00+09:00' });
+  h.books.WRK.getSheetByName('프로젝트').data.push(['p0000002', '액체질소 관리', '담당', '라마바', '', '', '', '', '', '']);
+  assert.ok(h.as('사아자', { action: 'order.create', item: 'Anti-GFP', category: '항체' }).ok);
+  assert.ok(h.as('가나다', { action: 'request.create', workId: 'p0000002', memo: '내일 문 열어 주세요' }).ok);
+  const w = h.as('라마바', { action: 'widget' });
+  assert.deepStrictEqual(w.counts, { orders: 1, asks: 1, events: 0, reservations: 1, notices: 1 });
+  assert.deepStrictEqual(w.orders, [{ item: 'Anti-GFP', who: '사아자', state: '요청' }]);
+  assert.deepStrictEqual(w.requests.map(r => r.memo + ':' + r.from), ['내일 문 열어 주세요:가나다']);
+  assert.deepStrictEqual(w.reservations, [{ time: '10:00', end: '12:00', title: '공초점 현미경', now: false }]);
+  assert.deepStrictEqual(w.notices.map(n => n.title + ':' + n.author), ['세미나:사아자']);
+  h.setNow('2026-11-12T10:30:00+09:00');
+  assert.ok(h.as('라마바', { action: 'widget' }).reservations[0].now);       // going on now
+  const g = h.as('가나다', { action: 'widget' });
+  assert.deepStrictEqual([g.counts.orders, g.counts.asks, g.events.map(e => e.time + ' ' + e.title)], [0, 0, ['14:00 가나다 미팅']]);
+  assert.strictEqual(typeof g.asks, 'number');                                // old widget field kept
+});
+
 console.log(`\n${count - failures}/${count} passed`);
 process.exit(failures ? 1 : 0);
