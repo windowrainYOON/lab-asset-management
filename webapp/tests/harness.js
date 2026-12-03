@@ -150,7 +150,8 @@ function load(opts) {
         const f = files[id] || (books[id] && { name: id, mime: 'application/vnd.google-apps.spreadsheet' });
         if (!f) throw new Error('no file ' + id);
         return { getBlob: () => ({ getDataAsString: () => f.text }), getMimeType: () => f.mime || 'application/json',
-                 getName: () => f.name, isTrashed: () => !!f.trashed, moveTo: () => {} };
+                 getName: () => f.name, isTrashed: () => !!f.trashed, moveTo: () => {},
+                 getLastUpdated: () => new Date((opts.mtimes || {})[id] || 0) };
       },
       getFoldersByName: () => ({ hasNext: () => false }),
       createFolder: () => ({})
