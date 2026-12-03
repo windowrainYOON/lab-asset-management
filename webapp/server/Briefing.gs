@@ -51,7 +51,9 @@ function personalBrief_(member) {
     },
     notices: function () {
       var n = noticeList_({}, member).notices;
-      return { unread: n.filter(function (x) { return !x.read; }).length, latest: n.slice(0, 3) };
+      var unread = n.filter(function (x) { return !x.read; });
+      return { unread: unread.length, latest: n.slice(0, 3),
+               unreadList: unread.slice(0, 5).map(function (x) { return { id: x.id, title: x.title, author: x.author, date: x.date }; }) };
     },
     orders: function () {
       var o = orderList_({}, member).orders;
@@ -293,26 +295,49 @@ function home_(body, member) {
 }
 
 /** action widget: a small answer for the home-screen widget (Scriptable). */
+/**
+ * action widget → what the Scriptable home-screen widget draws. Things to do come first
+ * (주문 요청 · 업무 요청 · 오늘 일정 · 장비 예약 · 안 읽은 공지); clock-in is one small value.
+ * The old fields (mine, items, duties, asks, unread …) stay so widgets set up before keep working.
+ */
 function widget_(body, member) {
   var h = home_({}, member);
   var today = today_(), now = stamp_();
   var a = h.attendance || {};
-  var items = (Array.isArray(h.schedule) ? h.schedule : []).filter(function (i) {
+  var list = function (x) { return Array.isArray(x) ? x : []; };
+  var hm = function (v) { return String(v || '').replace('T', ' ').slice(11, 16); };
+  var todays = list(h.schedule).filter(function (i) {
     var s = String(i.start).replace('T', ' ').slice(0, 16), e = String(i.end || i.start).replace('T', ' ').slice(0, 16);
     if (i.allDay) return s.slice(0, 10) <= today && e.slice(0, 10) >= today;
     return s.slice(0, 10) === today && (e || s) > now;
-  }).map(function (i) {
-    return { time: i.allDay ? '' : String(i.start).replace('T', ' ').slice(11, 16), title: i.title, kind: i.kind };
-  });
-  var duties = (Array.isArray(h.duties) ? h.duties : []).filter(function (t) { return t.date === today || t.overdue; })
+  }).sort(function (x, y) { return (x.allDay ? '' : String(x.start)) < (y.allDay ? '' : String(y.start)) ? -1 : 1; });
+  var items = todays.map(function (i) { return { time: i.allDay ? '' : hm(i.start), title: i.title, kind: i.kind }; });
+  var slot = function (i) {
+    var s = String(i.start).replace('T', ' ');
+    return { time: i.allDay ? '종일' : hm(i.start), end: i.allDay ? '' : hm(i.end), title: i.title,
+             now: !i.allDay && s.slice(0, 16) <= now };
+  };
+  var events = todays.filter(function (i) { return i.kind !== 'reservation'; }).map(slot);
+  var reservations = todays.filter(function (i) { return i.kind === 'reservation'; }).map(slot);
+  var orders = list(h.requests).map(function (o) { return { item: o.item, who: o.requester, state: o.state }; });
+  var asks = list(h.asks).map(function (r) { return { memo: r.memo, from: r.from, work: r.work, date: String(r.date || '').slice(0, 10) }; });
+  var nt = h.notices || {};
+  var notices = list(nt.unreadList).length ? nt.unreadList : list(nt.latest).filter(function (x) { return !x.read; });
+  notices = notices.map(function (x) { return { title: x.title, author: x.author, date: String(x.date || '').slice(0, 10) }; });
+  var duties = list(h.duties).filter(function (t) { return t.date === today || t.overdue; })
     .map(function (t) { return { title: t.project || t.title, overdue: !!t.overdue }; });
-  var asks = (Array.isArray(h.asks) ? h.asks.length : 0) + (Array.isArray(h.requests) ? h.requests.length : 0);
+  var clock = /^\d\d:\d\d$/.test(a.mine || '');
   return {
     name: member.name, date: today, dow: weekday_(today), made: h.source.made,
-    mine: /^\d\d:\d\d$/.test(a.mine || '') ? a.mine : '', word: /^\d\d:\d\d$/.test(a.mine || '') ? '' : (a.mine || ''),
+    mine: clock ? a.mine : '', word: clock ? '' : (a.mine || ''),
     late: a.mineLate ? 'late' : a.mineExcused ? 'excused' : a.mine ? 'ok' : '',
     work: a.work !== false, reason: a.reason || '', deadline: a.deadline || '',
     present: a.present || 0, total: a.total || 0, month: (a.stats && a.stats.present) || 0,
-    items: items, duties: duties, asks: asks, unread: (h.notices && h.notices.unread) || 0
+    counts: { orders: orders.length, asks: asks.length, events: events.length, reservations: reservations.length,
+              notices: Number(nt.unread) || notices.length },
+    orders: orders.slice(0, 5), requests: asks.slice(0, 5), events: events.slice(0, 5),
+    reservations: reservations.slice(0, 5), notices: notices.slice(0, 5),
+    // older widget scripts
+    items: items, duties: duties, asks: asks.length + orders.length, unread: Number(nt.unread) || 0
   };
 }

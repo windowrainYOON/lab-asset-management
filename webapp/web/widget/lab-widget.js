@@ -1,8 +1,10 @@
-// 연구실 오늘 — iPhone/Mac home-screen widget for the Scriptable app (small and medium).
-// The web app's 내 정보 → 홈 화면 위젯 copies this script with the four values below filled in.
-// Text rules (design system "Widget"): every line is one line (lineLimit 1) and ends with … when it
-// does not fit, each line has a fixed height, the big time shrinks to 80% at most, the left column and
-// the time column have fixed widths, at most 4 rows on the right (then "외 N건").
+// 연구실 오늘 — iPhone/Mac home-screen widget for the Scriptable app (small, medium and large).
+// The web app's 내 정보 → 홈 화면 위젯 copies this script with the values below filled in.
+// What it shows, in this order: 주문 요청 · 업무 요청 · 오늘 일정 · 장비 예약 · 새 공지. Clock-in is one
+// small value next to the date.
+// Text rules (design system "Widget"): every line is one line (lineLimit 1) and ends with … when it does
+// not fit, each row has a fixed height (counts 16, items 22, section heads 20), the count, kind/time and
+// meta columns have fixed widths, the date never shrinks (the clock-in value does), overflow → "외 N건".
 
 const CONFIG = {
   api: '',      // the web app's server address (/exec)
@@ -22,8 +24,7 @@ const C = {
   warn: Color.dynamic(new Color('#c25e00'), new Color('#ff9f0a')),
   info: Color.dynamic(new Color('#0066cc'), new Color('#64d2ff')),
   idle: Color.dynamic(new Color('#6e6e73'), new Color('#a1a1a6')),
-  event: new Color('#5856d6'), res: new Color('#0a84ff'), duty: new Color('#34c759'),
-  late: new Color('#ff3b30'), ask: new Color('#ff9500')
+  late: new Color('#ff3b30')
 };
 
 const fm = FileManager.local();
@@ -46,161 +47,188 @@ function lastSaved() {
   try { return fm.fileExists(SAVE) ? JSON.parse(fm.readString(SAVE)) : null; } catch (e) { return null; }
 }
 
-// ---- pieces: every text is one line with a fixed height ----
-function line(stack, text, size, color, opts) {
+// ---- pieces: every text is one line inside a stack of fixed height ----
+const KINDS = [
+  { key: 'orders', count: 'orders', label: '주문 요청', color: '#ff9500' },
+  { key: 'requests', count: 'asks', label: '업무 요청', color: '#0a84ff' },
+  { key: 'events', count: 'events', label: '오늘 일정', color: '#5856d6' },
+  { key: 'reservations', count: 'reservations', label: '장비 예약', color: '#34aadc' },
+  { key: 'notices', count: 'notices', label: '새 공지', color: '#ff375f' }
+];
+
+function text(stack, value, font, color, opts) {
+  opts = opts || {};
+  const t = stack.addText(String(value == null ? '' : value));
+  t.font = font;
+  t.textColor = color;
+  t.lineLimit = 1;
+  if (opts.scale) t.minimumScaleFactor = opts.scale;
+  if (opts.opacity != null) t.textOpacity = opts.opacity;
+  if (opts.right) t.rightAlignText();
+  return t;
+}
+
+function line(stack, value, size, color, opts) {
   opts = opts || {};
   const row = stack.addStack();
   row.size = new Size(opts.width || 0, opts.height || Math.round(size * 1.3));
   row.centerAlignContent();
-  const t = row.addText(text);
-  t.font = opts.font || (opts.bold ? Font.semiboldSystemFont(size) : Font.systemFont(size));
-  t.textColor = color;
-  t.lineLimit = 1;
-  t.minimumScaleFactor = opts.scale || 1;
-  if (!opts.width) row.addSpacer();
+  text(row, value, opts.bold ? Font.semiboldSystemFont(size) : Font.systemFont(size), color);
+  row.addSpacer();
   return row;
 }
 
-function symbol(stack, name, size, color) {
-  const s = SFSymbol.named(name);
-  if (!s) return;
-  s.applyFont(Font.semiboldSystemFont(size));
-  const img = stack.addImage(s.image);
-  img.imageSize = new Size(size, size);
-  img.tintColor = color;
+/** A stack of fixed width holding one line of text (time/kind/meta/count columns). */
+function cell(row, value, width, height, font, color, opts) {
+  const c = row.addStack();
+  c.size = new Size(width, height);
+  c.centerAlignContent();
+  if (opts && opts.right) c.addSpacer();
+  text(c, value, font, color, opts);
+  if (!(opts && opts.right)) c.addSpacer();
+  return c;
 }
 
-function dot(stack, color) {
+function dot(stack, hex, alpha) {
   const d = stack.addStack();
-  d.size = new Size(7, 7);
-  d.cornerRadius = 3.5;
-  d.backgroundColor = color;
+  d.size = new Size(6, 6);
+  d.cornerRadius = 3;
+  d.backgroundColor = new Color(hex, alpha == null ? 1 : alpha);
 }
 
-function state(d) {
-  if (d.mine) {
-    const late = d.late === 'late';
-    return { icon: 'checkmark.circle', color: late ? C.warn : C.ok, cap: late ? '출근 · 지각' : '출근',
-             big: d.mine, word: false, sub: (late ? '지각' : d.late === 'excused' ? '감안' : '정시') };
-  }
-  if (!d.work) return { icon: 'moon', color: C.idle, cap: d.reason || '쉬는 날', big: '쉬는 날', word: true, sub: '' };
-  if (d.word) return { icon: 'calendar', color: C.info, cap: d.word, big: d.word, word: true, sub: '' };
-  return { icon: 'clock', color: C.idle, cap: '출근 전', big: '기록 없음', word: true, sub: d.deadline ? '지각 기준 ' + d.deadline : '' };
+function md(d) { return (+d.date.slice(5, 7)) + '/' + (+d.date.slice(8, 10)) + ' (' + d.dow + ')'; }
+
+/** The small clock-in value: "✓ 08:57", "✓ 10:47 지각", "출근 전", "쉬는 날" … */
+function clockText(d) {
+  if (d.mine) return '✓ ' + d.mine + (d.late === 'late' ? ' 지각' : '');
+  if (!d.work) return d.reason || '쉬는 날';
+  return d.word || '출근 전';
 }
 
-/** Right-side rows: today's items (with time), my duty, then requests · notices. */
-function rows(d) {
+/** Top row: the date keeps its width, the clock-in value takes what is left and ends with …. */
+function top(stack, d, cap) {
+  const row = stack.addStack();
+  row.size = new Size(0, 18);
+  row.centerAlignContent();
+  text(row, cap, Font.semiboldSystemFont(12), C.second);
+  row.addSpacer(6);
+  const right = row.addStack();
+  right.centerAlignContent();
+  right.addSpacer();
+  text(right, clockText(d), Font.systemFont(11), d.late === 'late' ? C.warn : C.second);
+  return row;
+}
+
+function countRows(stack, d) {
+  KINDS.forEach(k => {
+    const n = (d.counts && d.counts[k.count]) || 0;
+    const row = stack.addStack();
+    row.size = new Size(0, 16);
+    row.centerAlignContent();
+    dot(row, k.color, n ? 1 : 0.45);
+    row.addSpacer(5);
+    text(row, k.label, Font.systemFont(12), C.label, { opacity: n ? 1 : 0.45 });
+    row.addSpacer();
+    cell(row, n > 99 ? '99+' : n, 24, 16, Font.boldMonospacedSystemFont(12), C.label, { right: true, opacity: n ? 1 : 0.45 });
+  });
+}
+
+/** The concrete rows: the first of each kind, then the rest in the same order. */
+function pickItems(d, room) {
+  const pools = KINDS.map(k => (d[k.key] || []).map(x => toItem(k, x)));
   const out = [];
-  (d.items || []).forEach(i => out.push({ color: i.kind === 'reservation' ? C.res : C.event, time: i.time, text: i.title }));
-  (d.duties || []).forEach(t => out.push({ color: t.overdue ? C.late : C.duty, time: '', text: '당번 · ' + t.title }));
-  const tail = [];
-  if (d.asks) tail.push('요청 ' + d.asks);
-  if (d.unread) tail.push('공지 ' + d.unread);
-  return { list: out, tail: tail.join(' · ') };
+  for (let round = 0; out.length < room; round++) {
+    let added = false;
+    pools.forEach(p => { if (out.length < room && p[round]) { out.push(p[round]); added = true; } });
+    if (!added) break;
+  }
+  const total = KINDS.reduce((s, k) => s + ((d.counts && d.counts[k.count]) || 0), 0);
+  return { list: out, more: Math.max(0, total - out.length) };
 }
 
-function header(stack, s, text) {
-  const top = stack.addStack();
-  top.size = new Size(0, 18);
-  top.centerAlignContent();
-  symbol(top, s.icon, 15, s.color);
-  top.addSpacer(5);
-  const t = top.addText(text);
-  t.font = Font.semiboldSystemFont(12);
-  t.textColor = C.second;
-  t.lineLimit = 1;
-  top.addSpacer();
+function toItem(k, x) {
+  switch (k.key) {
+    case 'orders': return { color: k.color, kind: x.state === '주문함' ? '주문함' : '주문', text: x.item, meta: x.who };
+    case 'requests': return { color: k.color, kind: '업무', text: x.memo, meta: x.from };
+    case 'notices': return { color: k.color, kind: '공지', text: x.title, meta: x.author };
+    default: return { color: k.color, kind: x.time, text: x.title, meta: x.now ? '진행 중' : (x.end ? '~' + x.end : ''), time: true };
+  }
 }
 
-function bigTime(stack, s, width) {
-  stack.addSpacer(4);
-  if (s.word) line(stack, s.big, 20, C.label, { height: 36, width, font: Font.boldSystemFont(20), scale: 0.8 });
-  else line(stack, s.big, 30, C.label, { height: 36, width, font: Font.boldMonospacedSystemFont(30), scale: 0.8 });
+function itemRow(stack, it, kindWidth, withMeta) {
+  const row = stack.addStack();
+  row.size = new Size(0, 22);
+  row.centerAlignContent();
+  dot(row, it.color);
+  row.addSpacer(5);
+  cell(row, it.kind, kindWidth, 22, it.time ? Font.semiboldMonospacedSystemFont(12) : Font.semiboldSystemFont(12), C.third, { scale: 0.8 });
+  row.addSpacer(4);
+  text(row, it.text, Font.systemFont(12), C.label);
+  row.addSpacer();
+  if (withMeta && it.meta) {
+    row.addSpacer(4);
+    cell(row, it.meta, 52, 22, Font.systemFont(11), C.second, { right: true });
+  }
 }
 
 function small(w, d) {
-  const s = state(d);
-  header(w, s, s.cap);
-  bigTime(w, s);
-  line(w, s.word ? s.sub : [s.sub, '이번 달 ' + d.month + '일'].filter(Boolean).join(' · '), 11, C.second, { height: 14 });
+  top(w, d, (+d.date.slice(8, 10)) + '일 ' + d.dow);
+  w.addSpacer(2);
+  countRows(w, d);
   w.addSpacer();
-  const r = rows(d);
-  const first = r.list[0];
-  const bottom = w.addStack();
-  bottom.size = new Size(0, 16);
-  bottom.centerAlignContent();
-  symbol(bottom, 'calendar', 11, C.third);
-  bottom.addSpacer(4);
-  const text = first ? [first.time, first.text].filter(Boolean).join(' ') : (r.tail || '오늘 남은 일정 없음');
-  const t = bottom.addText(text);
-  t.font = Font.systemFont(11);
-  t.textColor = C.third;
-  t.lineLimit = 1;
-  bottom.addSpacer();
 }
 
 function medium(w, d) {
-  const s = state(d);
   const body = w.addStack();
   body.layoutHorizontally();
   const left = body.addStack();
   left.layoutVertically();
-  left.size = new Size(96, 0);
-  header(left, s, (+d.date.slice(5, 7)) + '월 ' + (+d.date.slice(8, 10)) + '일 (' + d.dow + ')');
-  bigTime(left, s, 96);
-  const sub = s.word ? [s.sub || s.cap, d.present + '/' + d.total].join(' · ') : s.sub + ' · 연구실 ' + d.present + '/' + d.total;
-  line(left, sub, 11, C.second, { height: 14, width: 96 });
+  left.size = new Size(100, 0);
+  top(left, d, md(d));
+  left.addSpacer(2);
+  countRows(left, d);
   left.addSpacer();
-  body.addSpacer(12);
+  body.addSpacer(10);
   const sep = body.addStack();
   sep.size = new Size(0.5, 0);
   sep.backgroundColor = C.sep;
-  body.addSpacer(12);
+  body.addSpacer(10);
   const right = body.addStack();
   right.layoutVertically();
-  const r = rows(d);
-  const room = r.tail ? 3 : 4;
-  const shown = r.list.slice(0, room);
-  shown.forEach(x => {
-    const row = right.addStack();
-    row.size = new Size(0, 22);
-    row.centerAlignContent();
-    dot(row, x.color);
-    row.addSpacer(5);
-    if (x.time) {
-      const tt = row.addStack();
-      tt.size = new Size(34, 22);
-      tt.centerAlignContent();
-      const ttt = tt.addText(x.time);
-      ttt.font = Font.semiboldMonospacedSystemFont(12);
-      ttt.textColor = C.label;
-      ttt.lineLimit = 1;
-      ttt.minimumScaleFactor = 0.8;
-      tt.addSpacer();
-      row.addSpacer(5);
-    }
-    const tx = row.addText(x.text);
-    tx.font = Font.systemFont(12);
-    tx.textColor = C.label;
-    tx.lineLimit = 1;
-    row.addSpacer();
-  });
-  if (!shown.length) line(right, '오늘 남은 일정이 없어요', 12, C.second, { height: 22 });
-  if (r.tail) {
-    const row = right.addStack();
-    row.size = new Size(0, 22);
-    row.centerAlignContent();
-    dot(row, C.ask);
-    row.addSpacer(5);
-    const tx = row.addText(r.tail);
-    tx.font = Font.systemFont(12);
-    tx.textColor = C.label;
-    tx.lineLimit = 1;
-    row.addSpacer();
-  }
-  const more = r.list.length - shown.length;
-  if (more > 0) line(right, '외 ' + more + '건', 10, C.second, { height: 12 });
+  const p = pickItems(d, 4);
+  p.list.forEach(it => itemRow(right, it, 38, false));
+  if (!p.list.length) line(right, '오늘 할 일이 없어요', 12, C.second, { height: 22 });
+  if (p.more > 0) line(right, '외 ' + p.more + '건', 10, C.second, { height: 12 });
   right.addSpacer();
+}
+
+function large(w, d) {
+  const total = KINDS.reduce((s, k) => s + ((d.counts && d.counts[k.count]) || 0), 0);
+  top(w, d, (+d.date.slice(5, 7)) + '월 ' + (+d.date.slice(8, 10)) + '일 (' + d.dow + ') · 할 일 ' + total);
+  const sections = [
+    { title: '주문 요청', kinds: [KINDS[0]], max: 2 },
+    { title: '업무 요청', kinds: [KINDS[1]], max: 2 },
+    { title: '오늘 일정 · 장비 예약', kinds: [KINDS[2], KINDS[3]], max: 3 },
+    { title: '안 읽은 공지', kinds: [KINDS[4]], max: 2 }
+  ];
+  let any = false;
+  sections.forEach(sec => {
+    const n = sec.kinds.reduce((s, k) => s + ((d.counts && d.counts[k.count]) || 0), 0);
+    if (!n) return;
+    any = true;
+    const head = w.addStack();
+    head.size = new Size(0, 20);
+    head.bottomAlignContent();
+    text(head, sec.title, Font.semiboldSystemFont(11), C.second);
+    head.addSpacer();
+    text(head, n, Font.semiboldMonospacedSystemFont(11), C.second);
+    let rows = [];
+    sec.kinds.forEach(k => (d[k.key] || []).forEach(x => rows.push(toItem(k, x))));
+    if (sec.kinds.length > 1) rows.sort((a, b) => String(a.kind).localeCompare(String(b.kind)));
+    rows.slice(0, sec.max).forEach(it => itemRow(w, it, 44, true));
+  });
+  if (!any) { w.addSpacer(8); line(w, '오늘 할 일이 없어요', 13, C.second, { height: 22 }); }
+  w.addSpacer();
 }
 
 function stamp(w, d, offline) {
@@ -225,10 +253,14 @@ async function main() {
   }
   if (d) {
     const fam = config.widgetFamily || 'medium';
-    if (fam === 'small') small(w, d); else medium(w, d);
+    if (!d.counts) { line(w, '서버를 새로 붙여 넣어 주세요', 13, C.label, { bold: true }); line(w, '웹앱 Code.gs 새 버전이 필요해요', 11, C.second); }
+    else if (fam === 'small') small(w, d);
+    else if (fam === 'large' || fam === 'extraLarge') large(w, d);
+    else medium(w, d);
     stamp(w, d, offline);
   }
   if (config.runsInWidget) Script.setWidget(w);
+  else if (args.widgetParameter === 'large') await w.presentLarge();
   else await w.presentMedium();
   Script.complete();
 }
