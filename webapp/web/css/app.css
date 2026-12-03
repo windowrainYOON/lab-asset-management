@@ -359,3 +359,18 @@ main.view > * { transition: opacity .2s; }
 .ui-cap { margin: 28px 16px 8px; font: var(--hig-t-subhead) var(--font-sans); color: var(--label-secondary); }
 .ui-cap b { color: var(--label); font-weight: 600; }
 .ui-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 4px 16px; padding: 12px 16px; border-radius: var(--hig-r-group); background: var(--hig-raised, var(--background-secondary)); }
+
+/* ---- 공지 투표: choice rows (tap = vote), count bar, names (공개); the sheet's 투표 붙이기 ---- */
+.vote .vrow { align-items: center; }
+.vote .vrow > .hig-check, .vote .vrow > .hig-radio { pointer-events: none; }
+.vote .vrow.closed { opacity: .7; }
+.vote .hig-list__text { gap: 4px; }
+.vbar { display: block; height: 5px; border-radius: 3px; background: var(--fill-tertiary); overflow: hidden; margin: 2px 0; }
+.vbar i { display: block; height: 100%; border-radius: 3px; background: var(--accent); }
+.vote.anon .vbar i { background: var(--label-secondary); }
+.vmine { color: var(--accent); font-weight: 600; font-size: 12px; }
+.vopt { flex: 1; min-width: 0; border: 0; background: transparent; padding-inline: 0; }
+.vminus { flex: none; width: 22px; height: 22px; border-radius: 50%; border: 0; background: var(--red); color: #fff;
+  font: 600 16px/22px var(--font-sans); padding: 0; cursor: pointer; }
+.vseg { margin-left: auto; }
+.vdl { margin-left: auto; max-width: 60%; border: 0; background: transparent; text-align: right; }

@@ -151,6 +151,7 @@ function load(opts) {
         if (!f) throw new Error('no file ' + id);
         return { getBlob: () => ({ getDataAsString: () => f.text }), getMimeType: () => f.mime || 'application/json',
                  getName: () => f.name, isTrashed: () => !!f.trashed, moveTo: () => {},
+                 setContent: t => { f.text = String(t); },
                  getLastUpdated: () => new Date((opts.mtimes || {})[id] || 0) };
       },
       getFoldersByName: () => ({ hasNext: () => false }),
@@ -195,7 +196,7 @@ function load(opts) {
   props.CONFIG_FILE_ID = props.CONFIG_FILE_ID || opts.configId || 'CONFIG';
 
   return {
-    ctx, books, mails, props, cache,
+    ctx, books, mails, props, cache, files,
     setNow: d => { clock = new Date(d); },
     setConfig: cfg => { files[opts.configId || 'CONFIG'].text = JSON.stringify(cfg); delete cache.config; },
     call: body => JSON.parse(JSON.stringify(ctx.handle_(body))),

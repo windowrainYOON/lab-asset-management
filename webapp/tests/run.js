@@ -376,6 +376,61 @@ test('notices: pinned first, opening marks read, create / edit / delete', () => 
   assert.ok(h.as('가나다', { action: 'notice.delete', id: c.id }).ok);
   assert.strictEqual(h.books.NOT.getSheetByName('공지사항').data.length, 3);
 });
+test('notice votes: public names, anonymous keys (same as the desktop app), change until 마감', () => {
+  const h = fresh();
+  const sheet = () => h.books.NOT.getSheetByName('공지사항');
+  const col = name => sheet().data[0].indexOf(name);
+  // a poll needs two choices
+  assert.strictEqual(h.as('가나다', { action: 'notice.create', title: 't', poll: { options: ['하나'] } }).code, 'rule');
+  const c = h.as('가나다', { action: 'notice.create', title: '회식', poll: { options: ['수', '목|금', '수'], multi: true, deadline: '2026-11-12T18:00' } });
+  assert.ok(c.ok, JSON.stringify(c));
+  const row = () => sheet().data.find(r => r[0] === c.id);
+  assert.strictEqual(row()[col('투표')], '공개 · 여러 개 · 마감 2026-11-12 18:00 | 수 | 목/금');
+  assert.ok(h.as('가나다', { action: 'notice.vote', id: c.id, choices: [0, 1] }).ok);
+  assert.ok(h.as('라마바', { action: 'notice.vote', id: c.id, choices: [1] }).ok);
+  assert.strictEqual(row()[col('투표 결과')], '가나다=1,2 | 라마바=2');
+  assert.strictEqual(row()[col('투표 참여')], '가나다, 라마바');
+  assert.ok(row()[col('열람')].includes('라마바'), 'voting marks it read');
+  let g = h.as('사아자', { action: 'notice.get', id: c.id }).notice.poll;
+  assert.deepStrictEqual(g.options.map(o => [o.count, o.names, o.mine]), [[1, ['가나다'], false], [2, ['가나다', '라마바'], false]]);
+  assert.deepStrictEqual([g.voted, g.total, g.notYet, g.closed], [2, 3, ['사아자'], false]);
+  let l = h.as('사아자', { action: 'notice.list' }).notices.find(n => n.id === c.id);
+  assert.deepStrictEqual(l.vote, { anonymous: false, voted: 2, closed: false, waiting: true });
+  assert.strictEqual(h.as('사아자', { action: 'home' }).notices.toVote, 1);
+  // change, then take back
+  h.as('가나다', { action: 'notice.vote', id: c.id, choices: [1] });
+  h.as('라마바', { action: 'notice.vote', id: c.id, choices: [] });
+  assert.strictEqual(row()[col('투표 결과')], '가나다=2');
+  assert.strictEqual(row()[col('투표 참여')], '가나다');
+  // after 마감: locked
+  h.setNow('2026-11-12T18:00:00+09:00');
+  assert.strictEqual(h.as('라마바', { action: 'notice.vote', id: c.id, choices: [0] }).code, 'closed');
+  assert.ok(h.as('라마바', { action: 'notice.get', id: c.id }).notice.poll.closed);
+  // editing once someone voted: kind and existing choices stay
+  assert.strictEqual(h.as('가나다', { action: 'notice.update', id: c.id, title: '회식', poll: { options: ['목/금', '수'] } }).code, 'rule');
+  assert.strictEqual(h.as('가나다', { action: 'notice.update', id: c.id, title: '회식', poll: null }).code, 'rule');
+  assert.ok(h.as('가나다', { action: 'notice.update', id: c.id, title: '회식', poll: { options: ['수', '목/금', '토'], anonymous: true, deadline: '2026-11-13 09:00' } }).ok);
+  assert.strictEqual(row()[col('투표')], '공개 · 여러 개 · 마감 2026-11-13 09:00 | 수 | 목/금 | 토');
+  assert.strictEqual(row()[col('투표 결과')], '가나다=2');
+});
+test('anonymous votes: no names on the sheet, the lab key is made once in the settings JSON', () => {
+  const h = fresh();
+  const sheet = () => h.books.NOT.getSheetByName('공지사항');
+  const c = h.as('가나다', { action: 'notice.create', title: '청소', poll: { options: ['배양실', '실험대'], anonymous: true } });
+  assert.ok(h.as('가나다', { action: 'notice.vote', id: c.id, choices: [1, 0] }).ok);   // 하나만: the last one
+  const key = JSON.parse(h.files.CONFIG.text).notice_vote.key;
+  assert.ok(/^[0-9a-f]{32}$/.test(key));
+  const row = sheet().data.find(r => r[0] === c.id);
+  const ballots = row[sheet().data[0].indexOf('투표 결과')];
+  const want = crypto.createHmac('sha256', key).update(c.id + '\n가나다').digest('hex').slice(0, 8);
+  assert.strictEqual(ballots, want + '=1');   // the desktop app's ballot_key() makes the same
+  assert.ok(!ballots.includes('가나다'));
+  h.as('라마바', { action: 'notice.vote', id: c.id, choices: [1] });
+  h.as('가나다', { action: 'notice.vote', id: c.id, choices: [1] });   // change from any device
+  const p = h.as('가나다', { action: 'notice.get', id: c.id }).notice.poll;
+  assert.deepStrictEqual(p.options.map(o => [o.count, o.names.length, o.mine]), [[0, 0, false], [2, 0, true]]);
+  assert.strictEqual(JSON.parse(h.files.CONFIG.text).notice_vote.key, key, 'made once');
+});
 test('orders: owner from category, mail sent and stamped, state flow mails requester', () => {
   const h = fresh();
   const c = h.as('가나다', { action: 'order.create', item: 'Anti-GFP', company: 'Abcam', catalog: 'ab290', qty: '2', category: '항체', note: '실험용' });
