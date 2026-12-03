@@ -53,6 +53,7 @@ function personalBrief_(member) {
       var n = noticeList_({}, member).notices;
       var unread = n.filter(function (x) { return !x.read; });
       return { unread: unread.length, latest: n.slice(0, 3),
+               toVote: n.filter(function (x) { return x.vote && x.vote.waiting; }).length,
                unreadList: unread.slice(0, 5).map(function (x) { return { id: x.id, title: x.title, author: x.author, date: x.date }; }) };
     },
     orders: function () {

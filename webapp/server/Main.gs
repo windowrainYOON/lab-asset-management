@@ -32,6 +32,7 @@ function actions_() {
   'notice.create': { fn: noticeCreate_ },
   'notice.update': { fn: noticeUpdate_ },
   'notice.delete': { fn: noticeDelete_ },
+  'notice.vote': { fn: noticeVote_ },
   'order.list': { fn: orderList_ },
   'order.create': { fn: orderCreate_ },
   'order.update': { fn: orderUpdate_ },

@@ -1341,7 +1341,8 @@
     });
   }
   function noticeRow(x) {
-    return row({ title: x.title, sub: x.author + ' · ' + x.date.slice(0, 10) + (x.preview ? ' · ' + x.preview : ''),
+    var v = x.vote ? (x.vote.waiting ? '투표 전 · ' : x.vote.closed ? '투표 마감 · ' : '투표 · ') : '';
+    return row({ title: x.title, sub: v + x.author + ' · ' + x.date.slice(0, 10) + (x.preview ? ' · ' + x.preview : ''),
       lead: x.pinned ? status('warning', '중요', true) : null, trail: x.read ? null : el('span.hig-badge', '새'), onclick: function () { go('notice/' + x.id); } });
   }
   function noticesScreen() {
@@ -1355,6 +1356,7 @@
       var n = r.notice;
       top.querySelector('.hig-navbar__trailing').appendChild(textButton('수정', function () { noticeSheet(n); }));
       return [el('div.notice', n.pinned ? status('warning', '중요') : null, el('h2.nt', n.title), el('div.nm', n.author + ' · ' + n.date), el('p.nbody', n.body)),
+        n.poll ? el('div.poll', pollSection(n)) : null,
         sectionHeader('열람 ' + n.readers.length + '/' + r.members.length),
         el('div.rds', r.members.map(function (m) { return el('span.rd' + (n.readers.indexOf(m) >= 0 ? '' : '.no'), m); })),
         footnote('공지를 열면 내 이름이 "열람" 칸에 더해져요. 누구나 고칠 수 있고, 누가 고쳤는지 기록에 남아요.'),
@@ -1365,16 +1367,107 @@
         } }, icon('trash'), '공지 지우기…'))];
     });
   }
+  /** The poll under a notice: one row per choice (tap = vote / take back, until 마감), counts, names if 공개. */
+  function pollSection(n) {
+    var p = n.poll;
+    var top = Math.max.apply(null, p.options.map(function (o) { return o.count; }).concat([1]));
+    var mine = [];
+    p.options.forEach(function (o, i) { if (o.mine) mine.push(i); });
+    var busy = false;
+    function pick(i) {
+      if (p.closed || busy) return;
+      busy = true;
+      var next = mine.indexOf(i) >= 0 ? mine.filter(function (c) { return c !== i; }) : (p.multi ? mine.concat([i]) : [i]);
+      write('notice.vote', { id: n.id, choices: next }, '바꿀').then(function () {
+        toast(next.length ? (mine.length ? '바꿨어요' : '투표했어요') : '투표를 취소했어요');
+        route_();
+      }, function (e) { busy = false; failed(e); });
+    }
+    var bits = [p.anonymous ? '무기명' : '공개', p.multi ? '여러 개' : '하나만'];
+    if (p.deadline) bits.push((p.closed ? '마감됨 ' : '마감 ') + p.deadline.slice(5).replace('-', '/'));
+    var rows = p.options.map(function (o, i) {
+      var box = el('input.' + (p.multi ? 'hig-check' : 'hig-radio'), { type: p.multi ? 'checkbox' : 'radio', tabindex: -1, 'aria-hidden': 'true',
+        checked: o.mine, disabled: p.closed ? true : null });
+      return el('li.hig-list__row.vrow' + (p.closed ? '.closed' : ''), { 'data-interactive': p.closed ? null : true, role: p.multi ? 'checkbox' : 'radio',
+        'aria-checked': String(o.mine), 'aria-disabled': p.closed ? 'true' : null, tabindex: p.closed ? null : 0,
+        onclick: function () { pick(i); }, onkeydown: function (e) { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); pick(i); } } },
+        box,
+        el('span.hig-list__text', el('span.hig-list__title', o.text, p.anonymous && o.mine ? el('span.vmine', ' 내 선택') : null),
+          el('span.vbar', el('i', { style: 'width:' + Math.round(100 * o.count / top) + '%' })),
+          o.names.length ? el('span.hig-list__subtitle.wrap-sub', o.names.join(', ')) : null),
+        el('span.hig-list__detail.num', String(o.count)));
+    });
+    var foot = p.voted + '/' + p.total + '명 참여';
+    if (p.closed) foot += ' · 마감된 투표예요.';
+    else {
+      foot += ' · 마감 전까지 다시 눌러 바꾸거나 취소할 수 있어요.';
+      if (p.notYet.length) foot += ' 아직: ' + p.notYet.join(', ');
+    }
+    return [sectionHeader('투표 · ' + bits.join(' · ')), el('ul.hig-list.m.vote' + (p.anonymous ? '.anon' : ''), rows), footnote(foot)];
+  }
+
+  /** 투표 붙이기 in the notice sheet: a checkbox; checked → the choices box and the settings box unfold. */
+  function pollForm(old) {
+    var locked = !!(old && old.hasBallots);
+    var on = el('input.hig-check', { type: 'checkbox', id: 'poll-on', checked: !!old, disabled: locked ? true : null });
+    var rowsBox = el('ul.hig-list');
+    function optionRow(text, fixed) {
+      var input = el('input.hig-input.vopt', { value: text || '', maxlength: 100, placeholder: '선택지', readonly: fixed ? true : null });
+      var li = el('li.hig-list__row', fixed ? null : el('button.vminus', { type: 'button', 'aria-label': '선택지 지우기', onclick: function () { li.remove(); } }, '−'), input);
+      li.input = input;
+      return li;
+    }
+    var addRow = el('li.hig-list__row', { 'data-interactive': true, onclick: function () {
+      var r = optionRow('', false);
+      rowsBox.insertBefore(r, addRow);
+      r.input.focus();
+    } }, el('span.hig-list__title.acc', '＋ 선택지 추가'));
+    (old ? old.options.map(function (o) { return o.text; }) : ['', '']).forEach(function (t) { rowsBox.appendChild(optionRow(t, locked)); });
+    rowsBox.appendChild(addRow);
+    var mode = old && old.anonymous ? 'anon' : 'public', multi = old && old.multi ? 'multi' : 'one';
+    function seg(options, value, set) {
+      var wrap = el('div.hig-segmented.vseg', { role: 'radiogroup' });
+      options.forEach(function (o) {
+        wrap.appendChild(el('button.hig-segmented__item', { type: 'button', role: 'radio', 'aria-checked': String(o[0] === value), disabled: locked ? true : null,
+          onclick: function () {
+            set(o[0]);
+            [].forEach.call(wrap.children, function (b, k) { b.setAttribute('aria-checked', String(options[k][0] === o[0])); });
+          } }, o[1]));
+      });
+      return wrap;
+    }
+    var deadline = el('input.hig-input.vdl', { type: 'datetime-local', value: old && old.deadline ? old.deadline.replace(' ', 'T') : '' });
+    var details = el('div', { hidden: old ? null : true },
+      sectionHeader('선택지'), rowsBox,
+      sectionHeader('투표 설정'),
+      el('ul.hig-list',
+        el('li.hig-list__row', el('span.hig-list__title', '방식'), seg([['public', '공개'], ['anon', '무기명']], mode, function (v) { mode = v; })),
+        el('li.hig-list__row', el('span.hig-list__title', '고르기'), seg([['one', '하나만'], ['multi', '여러 개']], multi, function (v) { multi = v; })),
+        el('li.hig-list__row', el('span.hig-list__title', '마감'), deadline)),
+      footnote(locked ? '이미 투표한 사람이 있어서 방식과 기존 선택지는 바꿀 수 없어요. 새 선택지와 마감만 바꿀 수 있어요.'
+        : '공개는 고른 사람 이름이, 무기명은 표 수만 보여요. 둘 다 마감 전까지 바꿀 수 있어요. 마감을 비워 두면 마감 없음.'));
+    on.addEventListener('change', function () { details.hidden = !on.checked; });
+    var node = el('div', el('ul.hig-list', el('li.hig-list__row', on, el('label.hig-list__title', { for: 'poll-on' }, '투표 붙이기'))), details);
+    node.value = function () {
+      if (!on.checked) return null;
+      var options = [].map.call(rowsBox.querySelectorAll('.vopt'), function (i) { return i.value.trim(); }).filter(String);
+      return { options: options, anonymous: mode === 'anon', multi: multi === 'multi', deadline: deadline.value.replace('T', ' ') };
+    };
+    return node;
+  }
+
   function noticeSheet(n) {
     var title = el('input.hig-input', { value: n ? n.title : '', maxlength: 200, placeholder: '제목' });
     var body = el('textarea.hig-input.ta', { maxlength: 20000, placeholder: '내용' });
     body.value = n ? n.body : '';
     var pin = el('input.hig-switch', { type: 'checkbox', 'aria-label': '중요', checked: n && n.pinned });
+    var poll = pollForm(n && n.poll);
     var form = el('form.hig-form.regf', { onsubmit: function (ev) { ev.preventDefault(); } }, formRow('제목', title), formRow('내용', body),
       el('ul.hig-list', el('li.hig-list__row', el('span.hig-list__title', '중요 (맨 위에 고정)'), pin)),
+      poll,
       footnote('작성자는 내 이름, 날짜는 서버 시각으로 들어가요. 데스크톱 앱에도 2분 안에 보여요.'));
     sheet(n ? '공지 수정' : '새 공지', form, function () {
-      var data = { title: title.value, body: body.value, pinned: pin.checked };
+      var data = { title: title.value, body: body.value, pinned: pin.checked, poll: poll.value() };
       if (n) data.id = n.id;
       return write(n ? 'notice.update' : 'notice.create', data).then(function (r) {
         toast(n ? '고쳤어요' : '게시했어요');
