@@ -306,3 +306,24 @@ a.hig-list__row { color: inherit; text-decoration: none; }
   border-top-color: var(--label-secondary); animation: hud-spin .8s linear infinite; }
 @keyframes hud-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .hud-sp { animation-duration: 2.4s; } }
+
+/* ---- 데일리 브리핑 (tag tap) ---- */
+.bf-head { display: flex; align-items: center; gap: 14px; margin: 24px 16px 6px; padding: 16px; border-radius: 22px;
+  background: var(--grouped-background-secondary); }
+.bf-head .bigok { width: 56px; height: 56px; margin: 0; flex: none; }
+.bf-tx { flex: 1; min-width: 0; }
+.bf-t { font: 600 15px/20px var(--font-sans); color: var(--label-secondary); }
+.bf-time { font: 700 40px/46px var(--font-sans); font-variant-numeric: tabular-nums; letter-spacing: -.02em; }
+.bf-time.word { font-size: 22px; line-height: 30px; }
+.bf-who { font: 400 13px/18px var(--font-sans); color: var(--label-secondary); }
+.bf-head .hig-status { align-self: flex-start; flex: none; }
+.bf-src { display: flex; align-items: center; gap: 6px; margin: 6px 20px 4px; font: 400 13px/18px var(--font-sans); color: var(--label-secondary); }
+.bf-src .hig-icon { width: 15px; height: 15px; flex: none; }
+.bf-src.home { margin: -4px 20px 8px; }
+.bf-head + .pick-kind, .bf-head + .m { margin-top: 10px; }
+/* opened again: what was seen last, dimmed, until the new 요약 is in */
+body.stale main.view > :not(.lt-row):not(.hig-navbar) { opacity: .55; transition: opacity .2s; }
+main.view > * { transition: opacity .2s; }
+/* ---- 홈 화면 위젯 설정 ---- */
+.wg-code { margin: 8px 16px 0; padding: 12px; border-radius: 12px; background: var(--fill-quaternary); font: 400 12px/17px var(--font-mono);
+  white-space: pre-wrap; word-break: break-all; max-height: 140px; overflow: auto; color: var(--label-secondary); }

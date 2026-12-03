@@ -175,12 +175,12 @@
     if (t) dropSaved(t);
   }
   /** A read through the saved answers. Same answer as api() but instant when it was read before. */
-  function cached(action, data) {
+  function cached(action, data, extra) {
     var k = ckey(action, data);
     if (tracking) tracking.push(k);
     var hit = saved[k];
     if (hit && !bypass) return Promise.resolve(hit.d);
-    return api(action, data).then(function (r) {
+    return api(action, extra ? Object.assign({}, data || {}, extra) : data).then(function (r) {
       var before = saved[k];
       putSaved(k, r);
       if (action === 'notice.get' && !(before && before.d.notice && before.d.notice.readers.indexOf(store('lab_member')) >= 0)) markNoticeRead(data.id);
@@ -467,7 +467,10 @@
   // kind: in (오늘 출근) · out (오늘 퇴근) · out_y (어제 퇴근) · already · text. choices: kinds the person can switch to.
   var KIND_LABEL = { 'in': '출근', out: '퇴근', out_y: '어제 퇴근' };
   function tapScreen(tag) {
-    load(null, function () { return api('tap', tag); }, function (r) { return tapResult(r); }, { tab: false }).then(null, null);
+    load(null, function () { return api('tap', tag); }, function (r) {
+      if (r.briefing) putSaved(ckey('home'), Object.assign({ ok: true }, r.briefing));
+      return tapResult(r);
+    }, { tab: false }).then(null, null);
   }
   function tapResult(r) {
     var holder = el('div');
@@ -504,16 +507,176 @@
       else note = r.message;
       if (seg) note += ' 잘못 잡혔으면 위에서 바꿔 주세요.';
       holder.textContent = '';
+      var b = r.briefing;
+      if (!b) {   // a server without the 데일리 브리핑 yet: the big result as before
+        holder.appendChild(el('div',
+          el('div.tap', icon(out ? 'bigmoon' : warn ? 'bigwarn' : 'bigcheck', 'bigok' + (out ? ' night' : warn ? ' warn' : '')),
+            el('div.tap-t', title),
+            r.time ? el('div.tap-time', r.time) : el('div.tap-time', { style: 'font-size:34px;line-height:44px' }, r.text || ''),
+            el('div.tap-who', who), badge),
+          seg, footnote(note),
+          el('div.bottom-act', el('button.hig-button.hig-button--prominent.hig-button--full.big', { onclick: function () { go('home'); } }, '홈으로'))));
+        return;
+      }
       holder.appendChild(el('div',
-        el('div.tap', icon(out ? 'bigmoon' : warn ? 'bigwarn' : 'bigcheck', 'bigok' + (out ? ' night' : warn ? ' warn' : '')),
-          el('div.tap-t', title),
-          r.time ? el('div.tap-time', r.time) : el('div.tap-time', { style: 'font-size:34px;line-height:44px' }, r.text || ''),
-          el('div.tap-who', who), badge),
+        el('div.bf-head', icon(out ? 'bigmoon' : warn ? 'bigwarn' : 'bigcheck', 'bigok' + (out ? ' night' : warn ? ' warn' : '')),
+          el('div.bf-tx', el('div.bf-t', title),
+            r.time ? el('div.bf-time', r.time) : el('div.bf-time.word', r.text || ''),
+            el('div.bf-who', who)), badge),
         seg, footnote(note),
-        el('div.bottom-act', el('button.hig-button.hig-button--prominent.hig-button--full.big', { onclick: function () { go('home'); } }, '홈으로'))));
+        briefingView(b, r.kind),
+        el('div.bottom-act', el('button.hig-button.hig-button--prominent.hig-button--full.big', { onclick: function () {
+          go('home');
+          setTimeout(function () { refresh('quiet'); }, 50);
+        } }, '요약 전체 보기'))));
     }
     draw(r);
     return [holder];
+  }
+
+
+  // ---------- 데일리 브리핑: the tap answer carries my 요약, shown under the result ----------
+  function sourceText(src) {
+    if (!src) return '';
+    return src.kind === 'brief' ? hm(src.made) + '에 만든 요약 + 방금 찍은 기록' : '방금 계산한 요약';
+  }
+  function arr(v) { return Array.isArray(v) ? v : []; }
+  function errNote(v) { return v && v.error ? el('p.empty-note.sm', v.error) : null; }
+  function scheduleRow(i) {
+    var day = String(i.start).slice(0, 10);
+    var time = i.allDay ? '종일' : hm(i.start) + '–' + hm(i.end);
+    var extra = i.kind === 'reservation' ? i.purpose : i.calendar;
+    return row({ icon: i.kind === 'reservation' ? 'scope' : 'cal', color: i.kind === 'reservation' ? '#0a84ff' : '#5856d6', title: i.title,
+      sub: time + (extra ? ' · ' + extra : ''), trail: i.live ? el('span.pill.green', '진행 중') : null,
+      onclick: function () { go(i.kind === 'reservation' ? 'res/' + day : 'schedule'); } });
+  }
+  function onDay(items, day) {
+    return items.filter(function (i) { var s = String(i.start).slice(0, 10), e = String(i.end || i.start).slice(0, 10); return s <= day && e >= day; });
+  }
+  function briefingView(b, kind) {
+    var out = [el('div.bf-src', icon('clock', 'hig-icon hig-icon--small'), sourceText(b.source))];
+    var a = b.attendance || {};
+    var today = a.today || todayYmd();   // the server's day (same as the 요약)
+    if (kind === 'out') {   // leaving: tomorrow first
+      var tm = b.tomorrow || addDays(today, 1);
+      out.push(sectionHeader('내일 미리보기', shortDay(tm)));
+      var ts = onDay(arr(b.schedule), tm);
+      out.push(subHead('내일 내 일정', ts.length));
+      out.push(errNote(b.schedule) || (ts.length ? list(ts.map(scheduleRow)) : el('p.empty-note.sm', '내일 일정이 없어요.')));
+      var td = arr(b.duties).filter(function (t) { return t.date === tm; });
+      if (td.length) {
+        out.push(subHead('내일 당번', td.length));
+        out.push(list(td.map(function (t) { return row({ icon: 'check', color: '#34c759', title: t.project || t.title, sub: '내일 내 차례', onclick: function () { go('work'); } }); })));
+      }
+      var left = arr(b.asks).filter(function (x) { return x.toMe && !x.acked; });
+      if (left.length || arr(b.requests).length) {
+        out.push(subHead('남은 요청', left.length + arr(b.requests).length));
+        if (left.length) out.push(el('ul.rq-list', left.map(askRow)));
+        if (arr(b.requests).length) out.push(list(arr(b.requests).map(orderAskRow)));
+      }
+      return el('div', out);
+    }
+    if (b.manager && b.lab) {   // a manager: the lab first, then my own things in one line
+      out = out.concat(labView(b.lab));
+      var mySch = upcoming(onDay(arr(b.schedule), today)).length;
+      var myAsk = arr(b.asks).filter(function (x) { return x.toMe && !x.acked; }).length;
+      var myDuty = arr(b.duties).filter(function (t) { return t.date === today || t.overdue; }).length;
+      out.push(sectionHeader('나의 일'));
+      out.push(list([row({ icon: 'grid', color: '#636366', title: '내 일정 ' + mySch + ' · 당번 ' + myDuty + ' · 요청 ' + myAsk + ' · 공지 ' + ((b.notices || {}).unread || 0),
+        sub: '눌러서 내 요약 보기', onclick: function () { go('home'); } })]));
+      return el('div', out);
+    }
+    if (!a.error) out.push(el('div.stats',
+      el('div.stat', el('span.stat-n', String((a.stats || {}).present || 0), el('small', '일')), el('span.stat-l', '이번 달 출근')),
+      el('div.stat', el('span.stat-n', String((a.stats || {}).late || 0), el('small', '회')), el('span.stat-l', '지각')),
+      el('div.stat', el('span.stat-n', String(a.present || 0), el('small', '/' + (a.total || 0))), el('span.stat-l', '오늘 연구실'))));
+    out.push(sectionHeader(b.manager && b.lab ? '나의 일' : '오늘 브리핑'));
+    var sch = upcoming(onDay(arr(b.schedule), today));
+    out.push(subHead('오늘 내 일정', sch.length));
+    out.push(errNote(b.schedule) || (sch.length ? list(sch.map(scheduleRow)) : el('p.empty-note.sm', '오늘 남은 내 일정이 없어요.')));
+    var duty = arr(b.duties).filter(function (t) { return t.date === today || t.overdue; });
+    if (duty.length) {
+      out.push(subHead('오늘 당번', duty.length));
+      out.push(list(duty.map(function (t) {
+        return row({ icon: 'check', color: t.overdue ? '#ff3b30' : '#34c759', title: t.project || t.title, danger: t.overdue,
+          sub: t.overdue ? shortDay(t.date) + ' · 끝나지 않음' : '오늘 내 차례' + (t.title && t.title !== t.project ? ' · ' + t.title : ''),
+          onclick: function () { go('work'); } });
+      })));
+    }
+    var asks = arr(b.asks), orders = arr(b.requests);
+    if (asks.length || orders.length) {
+      out.push(subHead('나에게 온 요청', asks.length + orders.length));
+      if (asks.length) out.push(el('ul.rq-list', asks.map(askRow)));
+      if (orders.length) out.push(list(orders.map(orderAskRow)));
+    }
+    var n = b.notices || {};
+    var unread = (n.latest || []).filter(function (x) { return !x.read; });
+    if (unread.length) {
+      out.push(subHead('공지', '안 읽음 ' + n.unread));
+      out.push(list(unread.map(function (x) {
+        return row({ icon: 'mega', color: '#ff375f', title: x.title, sub: x.author + ' · ' + whenText(x.date),
+          trail: el('span.udot.in'), onclick: function () { go('notice/' + x.id); } });
+      })));
+    }
+    return el('div', out);
+  }
+  function orderAskRow(o) {
+    return row({ icon: 'cart', color: '#ff9500', title: o.item, sub: '주문 요청 · ' + o.requester + ' · ' + whenText(o.date),
+      trail: el('span.pill' + (o.state === '주문함' ? '.blue' : ''), o.state), onclick: function () { go('order/' + o.id); } });
+  }
+  /** A manager's first block: the lab today. */
+  function labView(lab) {
+    var out = [sectionHeader('연구실 오늘', '매니저')];
+    var at = lab.attendance || {};
+    if (at.error) out.push(el('p.empty-note.sm', at.error));
+    else {
+      out.push(el('div.stats',
+        el('div.stat', el('span.stat-n', String(at.present || 0), el('small', '/' + (at.total || 0))), el('span.stat-l', '출근')),
+        el('div.stat', el('span.stat-n', String(arr(at.late).length), el('small', '명')), el('span.stat-l', '지각')),
+        el('div.stat', el('span.stat-n', String(arr(at.leave).length), el('small', '명')), el('span.stat-l', '휴가 등'))));
+      var rows = [];
+      if (arr(at.none).length) rows.push(row({ icon: 'person', color: '#8e8e93', title: '아직 기록 없음', sub: at.none.join(' · '), wrap: true }));
+      if (arr(at.late).length) rows.push(row({ icon: 'clock', color: '#ff9500', title: '지각', sub: at.late.join(' · ') }));
+      if (arr(at.leave).length) rows.push(row({ icon: 'cal', color: '#5856d6', title: '휴가 등', sub: at.leave.map(function (x) { return x.name + ' · ' + x.text; }).join(', ') }));
+      if (rows.length) out.push(list(rows));
+    }
+    var sc = lab.schedule || {};
+    if (sc.error) out.push(el('p.empty-note.sm', sc.error));
+    else {
+      var ev = arr(sc.events), rs = sc.reservations || {};
+      out.push(subHead('연구실 오늘 일정', ev.length + (rs.count ? 1 : 0)));
+      var srows = ev.map(function (i) {
+        return row({ icon: 'cal', color: '#5856d6', title: i.title, sub: (i.allDay ? '종일' : hm(i.start) + '–' + hm(i.end)) + (i.calendar ? ' · ' + i.calendar : ''),
+          onclick: function () { go('schedule'); } });
+      });
+      if (rs.count) srows.push(row({ icon: 'scope', color: '#0a84ff', title: arr(rs.equipment).map(function (e) { return e.name + ' ' + e.count; }).join(' · '),
+        sub: '장비 예약 ' + rs.count + '건' + (rs.from ? ' · ' + rs.from + '–' + rs.to : ''), onclick: function () { go('res'); } }));
+      out.push(srows.length ? list(srows) : el('p.empty-note.sm', '오늘 연구실 일정이 없어요.'));
+    }
+    var bu = lab.budget || {};
+    if (!bu.error) {
+      out.push(subHead('예산', bu.round ? bu.round.label + ' 랩비 회차' : null));
+      var brows = [row({ icon: 'won', color: '#34c759', title: '잔액', sub: bu.asOf ? shortDay(bu.asOf) + ' 장부 기준' : null, detail: won(bu.balance), onclick: function () { go('budget'); } })];
+      if (bu.round) brows.push(row({ icon: 'won', color: '#34c759', title: '랩비 낸 사람 ' + bu.round.paid + '/' + bu.round.total,
+        sub: bu.round.unpaid.length ? '안 낸 사람 · ' + bu.round.unpaid.join(' · ') : '모두 냈어요', onclick: function () { go('budget'); } }));
+      if (bu.spent) brows.push(row({ icon: 'won', color: '#34c759', title: '최근 지출', sub: (bu.spent.day ? shortDay(bu.spent.day) + ' · ' : '') + bu.spent.desc,
+        detail: '−' + won(bu.spent.amount), onclick: function () { go('ledger'); } }));
+      out.push(list(brows));
+    }
+    var od = lab.orders || {};
+    if (!od.error && od.count) {
+      out.push(subHead('처리할 주문 요청', od.count));
+      out.push(list(arr(od.latest).map(orderAskRow).concat([row({ title: '주문 요청 모두 보기', accent: true, onclick: function () { go('orders'); } })])));
+    }
+    var ov = arr(lab.overdue);
+    if (ov.length) {
+      out.push(subHead('끝나지 않은 당번', ov.length));
+      out.push(list(ov.map(function (t) {
+        return row({ icon: 'check', color: '#ff3b30', title: t.project || t.title, danger: true, sub: shortDay(t.date) + ' · ' + arr(t.people).join(', '),
+          onclick: function () { go('work'); } });
+      })));
+    }
+    return out;
   }
 
   // ---------- 요약 ----------
@@ -569,9 +732,15 @@
     });
   }
   function homeScreen() {
-    load(largeTitle('요약', iconButton('person', '내 정보', function () { go('me'); })), function () { return cached('home'); }, function (r) {
+    load(largeTitle('요약', iconButton('person', '내 정보', function () { go('me'); })), function () {
+      // pull to refresh: work it out from the data files now, not from the 07:00 요약
+      var x = pullLive ? { live: true } : null;
+      pullLive = false;
+      return cached('home', undefined, x);
+    }, function (r) {
       var a = r.attendance || {};
       var out = [];
+      if (r.source && r.source.kind === 'brief') out.push(el('div.bf-src.home', icon('clock', 'hig-icon hig-icon--small'), hm(r.source.made) + ' 요약 · 출근은 실시간 · 당기면 새로 계산'));
       if (a.error) out.push(el('p.empty-note', a.error));
       else {
         var badge = a.mine ? (/^\d\d:\d\d$/.test(a.mine) ? (a.mineLate ? status('warning', '지각') : a.mineExcused ? status('info', '감안') : status('success', '정시 출근')) : status('neutral', a.mine))
@@ -648,9 +817,47 @@
         else tell('연구실 태그를 먼저 찍어 주세요', '이름은 태그로 연 화면에서만 바꿀 수 있어요. 태그를 찍고 10분 안에 다시 눌러 주세요.');
       } })]),
       footnote('잘못 골랐거나 휴대폰을 같이 쓰게 됐을 때 써요. 새 휴대폰은 태그를 찍고 비밀번호와 이름을 한 번 넣으면 돼요.'),
+      sectionHeader('홈 화면 위젯'),
+      widgetSetup(me),
+      footnote('Scriptable 앱(무료)에서 + 로 새 스크립트를 만들고 붙여 넣은 뒤, 홈 화면을 길게 눌러 Scriptable 위젯(작게·중간)을 추가하고 위젯을 길게 눌러 스크립트를 고르면 돼요. 이 코드에는 연구실 입장 열쇠가 들어 있으니 다른 사람에게 보내지 마세요.'),
       sectionHeader('문제가 있을 때'),
       list([row({ title: '최신 내용 다시 받기', onclick: function () { api('cache.clear').then(function () { dropSaved(null); return readAll(); }).then(function () { toast('새로 받았어요'); }, failed); } })]),
       footnote('아이폰 Safari는 이 사이트를 7일 넘게 열지 않으면 저장된 이름을 지울 수 있어요. 그러면 이름을 다시 한 번 고르면 돼요.')]);
+  }
+
+
+  /** 내 정보 → 홈 화면 위젯: the Scriptable script with this phone's values filled in, ready to copy. */
+  function widgetSetup(me) {
+    var code = null;
+    var btn = row({ title: '위젯 스크립트 불러오는 중…', accent: true });
+    var holder = el('div', list([btn]));
+    function fill(text) {
+      var app = location.origin + location.pathname;
+      var conf = 'const CONFIG = ' + JSON.stringify({ api: API, app: app, member: me, device: deviceId(), key: store('lab_key') }, null, 2) + ';';
+      return text.replace(/const CONFIG = \{[\s\S]*?\n\};/, conf);
+    }
+    fetch('widget/lab-widget.js', { cache: 'no-cache' }).then(function (r) { if (!r.ok) throw new Error(); return r.text(); }).then(function (t) {
+      code = fill(t);
+      holder.textContent = '';
+      holder.appendChild(list([row({ title: '위젯 스크립트 복사', accent: true, onclick: function () {
+        var done = function () { toast('복사했어요. Scriptable에 붙여 넣어 주세요'); };
+        if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(code).then(done, function () { selectCode(); });
+        else selectCode();
+      } })]));
+      var box = el('pre.wg-code', { tabindex: '0', hidden: true });
+      function selectCode() {
+        box.textContent = code;
+        box.hidden = false;
+        var r = document.createRange(); r.selectNodeContents(box);
+        var sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(r);
+        toast('자동 복사가 안 돼요. 선택된 내용을 복사해 주세요');
+      }
+      holder.appendChild(box);
+    }, function () {
+      holder.textContent = '';
+      holder.appendChild(el('p.empty-note.sm', '위젯 스크립트를 불러오지 못했어요. 인터넷 연결을 확인해 주세요.'));
+    });
+    return holder;
   }
 
   // ---------- 일정 ----------
@@ -1299,8 +1506,10 @@
     window.scrollTo(0, 0);
   }
   /** Ask the server again for what the current screen shows. mode 'pull' (user pulled) or 'quiet' (5-minute refresh). */
+  var pullLive = false;
   function refresh(mode) {
     if (state.busy || !store('lab_key') || !store('lab_member') || state.route === 'tap' || state.route === 'me') return Promise.resolve();
+    pullLive = mode === 'pull' && state.route === 'home';
     state.busy = true;
     if (mode === 'quiet') banner(true);
     state.loading = null;
@@ -1374,16 +1583,21 @@
         if (e.code !== 'need_pin' && e.code !== 'need_member') route_();
       });
     }
+    // Opened again (home-screen app): always ask again. What was seen last stays dimmed until 요약 is in,
+    // then the other screens' data follows in the background.
     route_();
     state.busy = true;
     banner(true);
-    readAll().then(function () {
-      state.busy = false;
-      state.refresh = 'quiet';
-      if (!uiBusy()) show();
-      state.refresh = null;
-      banner(false);
-    }, function () { state.busy = false; banner(false); });
+    document.body.classList.add('stale');
+    function redraw() { state.refresh = 'quiet'; if (!uiBusy()) show(); state.refresh = null; }
+    function undim() { document.body.classList.remove('stale'); }
+    var calls = openingCalls();
+    readAll(calls.slice(0, 1)).then(function () {
+      undim(); redraw();
+      return readAll(calls.slice(1));
+    }).then(function () {
+      state.busy = false; redraw(); banner(false);
+    }, function () { state.busy = false; undim(); banner(false); });
   }
   // a different line each time the loading screen shows (never the same one twice in a row)
   var QUOTES = ['오늘 실험은 한 번에 될 거예요. 아마도요.', '실패한 실험도 데이터예요. 그렇다고 믿어요.',
