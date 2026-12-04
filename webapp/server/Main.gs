@@ -24,6 +24,8 @@ function actions_() {
   'reservation.update': { fn: reservationUpdate_ },
   'reservation.cancel': { fn: reservationCancel_ },
   'work.board': { fn: workBoard_ },
+  'work.check': { fn: workCheck_ },
+  'work.takeover': { fn: workTakeOver_ },
   'request.list': { fn: requestList_ },
   'request.create': { fn: requestCreate_ },
   'request.ack': { fn: requestAck_ },

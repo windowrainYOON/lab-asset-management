@@ -397,3 +397,25 @@ main.view > * { transition: opacity .2s; }
 /* tag result card: the badge (정시 출근 · 지각 · 감안) sits under the name line, so the title and time keep the full width */
 .bf-badge { margin-top: 6px; }
 .bf-badge .hig-status { display: inline-flex; }
+
+/* ---- 당번 rows (요약 · 업무): 22 checkbox with a 44 hit area; 완료 tinted / 이어받기 gray small capsules ---- */
+.duty .duty-hit { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 28px; margin-right: 6px; flex: none; cursor: pointer; }
+.duty .duty-none { width: 22px; height: 22px; margin: 0 9px 0 3px; flex: none; border-radius: 50%; border: 1.5px dashed var(--separator-opaque, var(--separator)); box-sizing: border-box; }
+.duty.done .hig-list__title { color: var(--label-secondary); }
+.duty-btn, .rq-open { flex: none; min-height: 32px; height: 32px; padding: 0 14px; border-radius: 999px; font: 600 15px/20px var(--font-sans); }
+.duty-btn { margin-left: 8px; }
+.duty-btn.tint { --_bg: var(--hig-select); --_fg: var(--accent); border-color: transparent; }
+.duty-btn.gray { --_bg: var(--fill-secondary, var(--fill-tertiary)); --_fg: var(--label); border-color: transparent; }
+.rq-open { margin-right: 8px; }
+
+/* ---- 요청하기 sheet: 업무 / 받는 사람 rows, then the text box fills what is left (inside 12/16) ---- */
+.rq-sheet .dgroup { margin-top: 10px; background: var(--hig-field-bg, var(--fill-tertiary)); }
+.rq-sheet .rq-pick { margin-left: auto; max-width: 62%; }
+.rq-sheet .rq-to-t { margin-left: auto; color: var(--label-secondary); font: 400 17px/22px var(--font-sans); text-align: right;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.rq-sheet .rq-to-t.ph { font-size: 15px; }
+.rq-sheet .dnote { margin: 6px 16px 0; font: 400 13px/18px var(--font-sans); color: var(--label-secondary); }
+.rq-sheet .rq-body { margin-top: 16px; }
+.rq-sheet .cb { padding: 12px 16px; }
+.rq-sheet .err:empty { display: none; }
+.duty { padding-block: 6px; }
