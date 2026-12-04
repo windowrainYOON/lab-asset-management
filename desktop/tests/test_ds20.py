@@ -332,3 +332,34 @@ def test_window_pages_search_and_personal_classes(tmp_path, monkeypatch):
     assert win.stack.currentWidget() is win.search_page
     assert win.search_page.tree.topLevelItemCount() == 1
     win.close()
+
+
+def test_reservation_over_several_days(tmp_path, monkeypatch):
+    """A booking may run past 24 h: the inspector's 시작/끝 each carry a date."""
+    from PySide6.QtWidgets import QApplication
+    from app.ui.reservation_view import ReservationPage, span_text
+    app = QApplication.instance() or QApplication([])
+    b = ReservationBoard(None, tmp_path)
+    b.load()
+    b.save_equipment(Equipment("e1", "공초점 현미경"))
+    b.save_equipment(Equipment("e2", "FACS", max_hours=24))
+    t = datetime(2026, 12, 5, 14, 0)
+    long = Reservation("r1", "e1", "공초점 현미경", "김민준", t, t + timedelta(days=1, hours=20))
+    assert b.check(long) == ""
+    assert "최대 24시간" in b.check(Reservation("r2", "e2", "", "a", t, t + timedelta(hours=25)))
+    page = ReservationPage()
+    page.set_board(b, None)
+    page._create(t, t + timedelta(hours=1))
+    ins = page.inspector
+    ins.end_day.setDate(ins.end_day.date().addDays(2))  # 12/7 15:00
+    r = ins.current()
+    assert r.end - r.start == timedelta(days=2, hours=1)
+    assert "2일 1시간" in ins.length.text()
+    ins.day.setDate(ins.day.date().addDays(1))  # moving the start moves the end along
+    r = ins.current()
+    assert (r.start, r.end) == (t + timedelta(days=1), t + timedelta(days=3, hours=1))
+    assert span_text(t, t + timedelta(hours=2)) == "14:00–16:00"
+    assert span_text(t, datetime(2026, 12, 6)) == "14:00–24:00"
+    assert span_text(t, datetime(2026, 12, 7, 10)) == "14:00 – 12/7 10:00"
+    page.close()
+    app.processEvents()
