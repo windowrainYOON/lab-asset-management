@@ -566,6 +566,16 @@ test('당번 필요할 때: 완료 hands to the next box today, only the next pe
   assert.ok(c.done && c.next === '사아자', JSON.stringify(c));
   assert.strictEqual(h.as('사아자', { action: 'home' }).duties.filter(x => x.projectId === 'p0000009')[0].state, 'mine');
 });
+test('당번 2주마다: a turn covers its own week only, the week between stays empty', () => {
+  const h = fresh();
+  h.books.WRK.getSheetByName('프로젝트').data.push(['p0000008', '배양기 소독', '당번제', '가나다, 라마바', '격주', '', '', '', '', '1']);
+  h.books.WRK.getSheetByName('업무').data.push(['t0000080', 'p0000008', '배양기 소독', '2026-11-02', '가나다', '배양기 소독', '', '']);
+  h.books.WRK.getSheetByName('업무').data.push(['t0000081', 'p0000008', '배양기 소독', '2026-11-16', '라마바', '배양기 소독', '', '']);
+  // today 2026-11-11: 가나다's turn (11/2–11/8) is over and not done → overdue, and its span is one week
+  const d = h.as('가나다', { action: 'home' }).duties.filter(t => t.projectId === 'p0000008')[0];
+  assert.deepStrictEqual([d.from, d.to, d.overdue], ['2026-11-02', '2026-11-08', true]);
+  assert.strictEqual(h.as('라마바', { action: 'home' }).duties.filter(t => t.projectId === 'p0000008').length, 0);
+});
 test('work: 담당 (owner) duties are listed apart and never on the schedule', () => {
   const h = fresh();
   h.books.WRK.getSheetByName('프로젝트').data.push(['p0000002', '액체질소 관리', '담당', '라마바', '', '', '', '', '금요일 충전', '']);
