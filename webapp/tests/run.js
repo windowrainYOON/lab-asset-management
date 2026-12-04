@@ -395,7 +395,7 @@ test('notice votes: public names, anonymous keys (same as the desktop app), chan
   assert.deepStrictEqual(g.options.map(o => [o.count, o.names, o.mine]), [[1, ['가나다'], false], [2, ['가나다', '라마바'], false]]);
   assert.deepStrictEqual([g.voted, g.total, g.notYet, g.closed], [2, 3, ['사아자'], false]);
   let l = h.as('사아자', { action: 'notice.list' }).notices.find(n => n.id === c.id);
-  assert.deepStrictEqual(l.vote, { anonymous: false, voted: 2, closed: false, waiting: true });
+  assert.deepStrictEqual(l.vote, { anonymous: false, voted: 2, closed: false, result: '', waiting: true });
   assert.strictEqual(h.as('사아자', { action: 'home' }).notices.toVote, 1);
   // change, then take back
   h.as('가나다', { action: 'notice.vote', id: c.id, choices: [1] });
@@ -405,13 +405,43 @@ test('notice votes: public names, anonymous keys (same as the desktop app), chan
   // after 마감: locked
   h.setNow('2026-11-12T18:00:00+09:00');
   assert.strictEqual(h.as('라마바', { action: 'notice.vote', id: c.id, choices: [0] }).code, 'closed');
-  assert.ok(h.as('라마바', { action: 'notice.get', id: c.id }).notice.poll.closed);
+  const closed = h.as('라마바', { action: 'notice.get', id: c.id }).notice.poll;
+  assert.ok(closed.closed);
+  assert.strictEqual(closed.result, '목/금');
+  assert.strictEqual(h.as('라마바', { action: 'notice.list' }).notices.find(n => n.id === c.id).vote.result, '목/금');
   // editing once someone voted: kind and existing choices stay
   assert.strictEqual(h.as('가나다', { action: 'notice.update', id: c.id, title: '회식', poll: { options: ['목/금', '수'] } }).code, 'rule');
   assert.strictEqual(h.as('가나다', { action: 'notice.update', id: c.id, title: '회식', poll: null }).code, 'rule');
   assert.ok(h.as('가나다', { action: 'notice.update', id: c.id, title: '회식', poll: { options: ['수', '목/금', '토'], anonymous: true, deadline: '2026-11-13 09:00' } }).ok);
   assert.strictEqual(row()[col('투표')], '공개 · 여러 개 · 마감 2026-11-13 09:00 | 수 | 목/금 | 토');
   assert.strictEqual(row()[col('투표 결과')], '가나다=2');
+});
+test('notices: 예약 게시 is hidden until its time, 메일 goes to the chosen people once', () => {
+  const h = fresh();
+  assert.strictEqual(h.as('가나다', { action: 'notice.create', title: 'x', publishAt: '2026-11-10 09:00' }).code, 'rule');
+  assert.strictEqual(h.as('가나다', { action: 'notice.create', title: 'x', mailOn: true, mailTo: [] }).code, 'rule');
+  const now = h.as('가나다', { action: 'notice.create', title: '지금 공지', body: '본문', mailOn: true, mailTo: ['라마바', '사아자', '없는 사람'] });
+  assert.ok(now.ok);
+  assert.strictEqual(h.mails.length, 1);
+  assert.ok(h.mails[0].to.includes('b@example.com') && h.mails[0].to.includes('c@example.com') && !h.mails[0].to.includes('a@'));
+  assert.ok(h.mails[0].subject.includes('지금 공지'));
+  const later = h.as('가나다', { action: 'notice.create', title: '예약 공지', publishAt: '2026-11-12T09:00', mailOn: true, mailTo: ['가나다'] });
+  assert.ok(later.ok);
+  assert.strictEqual(h.mails.length, 1, 'scheduled: no mail yet');
+  assert.ok(!h.as('라마바', { action: 'notice.list' }).notices.some(n => n.id === later.id));
+  assert.strictEqual(h.as('라마바', { action: 'notice.get', id: later.id }).code, 'gone');
+  const people = h.as('라마바', { action: 'notice.list' }).people;
+  assert.deepStrictEqual(people.map(p => p.name), ['가나다', '라마바', '사아자']);
+  h.setNow('2026-11-12T09:01:00+09:00');
+  h.ctx.sendPendingNoticeMails();
+  assert.strictEqual(h.mails.length, 2);
+  assert.strictEqual(h.mails[1].to, 'a@example.com');
+  h.ctx.sendPendingNoticeMails();
+  assert.strictEqual(h.mails.length, 2, 'once');
+  const l = h.as('라마바', { action: 'notice.list' }).notices.find(n => n.id === later.id);
+  assert.ok(l && l.date.startsWith('2026-11-12 09:00'));
+  const g = h.as('가나다', { action: 'notice.get', id: later.id }).notice;
+  assert.ok(g.mailed);
 });
 test('anonymous votes: no names on the sheet, the lab key is made once in the settings JSON', () => {
   const h = fresh();
