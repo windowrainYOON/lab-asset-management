@@ -55,6 +55,13 @@ def dot_icon(color: str, dim: bool = False) -> QIcon:
     return QIcon(pm)
 
 
+
+def span_text(s: datetime, e: datetime) -> str:
+    """09:00–18:00, or with the end's date when it ends on a later day (an end at 00:00 is 24:00 of the day before)."""
+    if e.date() == s.date() or (e - s <= timedelta(days=1) and e.time() == time() and e.date() == s.date() + timedelta(days=1)):
+        return f"{s:%H:%M}–{e:%H:%M}" if e.date() == s.date() else f"{s:%H:%M}–24:00"
+    return f"{s:%H:%M} – {e.month}/{e.day} {e:%H:%M}"
+
 class TimeGrid(QWidget):
     """Days across, hours down. Emits the new range for a drag on empty time or a move."""
     create = Signal(object, object)          # start, end
@@ -149,12 +156,12 @@ class TimeGrid(QWidget):
         for r in self.items:
             moving = self._preview is not None and self._drag and self._drag[0] == "move" and self._drag[1].id == r.id
             s, e = (self._preview if moving else (r.start, r.end))
-            self._block(p, s, e, r.person, f"{s:%H:%M}–{e:%H:%M}" + (f" {r.purpose}" if r.purpose else ""),
+            self._block(p, s, e, r.person, span_text(s, e) + (f" {r.purpose}" if r.purpose else ""),
                         strong=r.id == self.selected, mine=same_person(r.person, mine))
         draft = self._preview if (self._drag and self._drag[0] == "new") else self.draft
         if draft:
             s, e = draft
-            self._block(p, s, e, "새 예약", f"{s:%H:%M}–{e:%H:%M}", strong=True, bad=self.draft_bad)
+            self._block(p, s, e, "새 예약", span_text(s, e), strong=True, bad=self.draft_bad)
         p.end()
 
     def _block(self, p, s, e, title, sub, strong=False, mine=False, bad=False) -> None:
@@ -319,9 +326,12 @@ class ReservationInspector(QWidget):
         self.eq = QComboBox()
         self.person = QComboBox()
         self.person.setEditable(True)
+        # 시작 / 끝 each carry their own date, so a booking can run over several days
         self.day = QDateEdit()
-        self.day.setCalendarPopup(True)
-        self.day.setDisplayFormat("M월 d일 (ddd)")
+        self.end_day = QDateEdit()
+        for d in (self.day, self.end_day):
+            d.setCalendarPopup(True)
+            d.setDisplayFormat("M월 d일 (ddd)")
         self.start = QTimeEdit()
         self.end = QTimeEdit()
         for t in (self.start, self.end):
@@ -329,10 +339,12 @@ class ReservationInspector(QWidget):
             t.setProperty("compact", True)
         g.add_row("장비", self.eq, expand=True)
         g.add_row("예약자", self.person, expand=True)
-        g.add_row("날짜", self.day, expand=True)
-        g.add_row("시작", self.start, expand=True)
-        g.add_row("끝", self.end, expand=True)
+        g.add_row("시작", self.day, self.start, expand=True, stretch=(3, 2))
+        g.add_row("끝", self.end_day, self.end, expand=True, stretch=(3, 2))
+        self.length = QLabel()
+        self.length.setObjectName("muted")
         lay.addWidget(g)
+        lay.addWidget(self.length)
         lay.addWidget(inset_title("용도"))
         self.purpose = QLineEdit()
         self.purpose.setPlaceholderText("예) 샘플 원심, 4 °C")
@@ -367,8 +379,10 @@ class ReservationInspector(QWidget):
         lay.addLayout(row)
         lay.addStretch(1)
         for w in (self.start, self.end):
-            w.timeChanged.connect(lambda _: self.page.preview(self.current()))
-        self.day.dateChanged.connect(lambda _: self.page.preview(self.current()))
+            w.timeChanged.connect(lambda _: self._changed())
+        self.end_day.dateChanged.connect(lambda _: self._changed())
+        self.day.dateChanged.connect(self._start_day_moved)
+        self._last_day = self.day.date()
         self.eq.currentIndexChanged.connect(lambda _: self._eq_info())
 
     def fill(self, res: Reservation, is_new: bool) -> None:
@@ -387,13 +401,16 @@ class ReservationInspector(QWidget):
             names = [me()] + names
         self.person.addItems(names)
         self.person.setCurrentText(res.person or me())
-        for w in (self.day, self.start, self.end):
+        for w in (self.day, self.end_day, self.start, self.end):
             w.blockSignals(True)
         self.day.setDate(QDate(res.start.year, res.start.month, res.start.day))
+        self.end_day.setDate(QDate(res.end.year, res.end.month, res.end.day))
         self.start.setTime(QTime(res.start.hour, res.start.minute))
         self.end.setTime(QTime(res.end.hour, res.end.minute))
-        for w in (self.day, self.start, self.end):
+        self._last_day = self.day.date()
+        for w in (self.day, self.end_day, self.start, self.end):
             w.blockSignals(False)
+        self._length_text()
         self.purpose.setText(res.purpose)
         self.notify.setCurrentIndex(max(0, self.notify.findData(res.notify_min)))
         self.del_btn.setVisible(not is_new)
@@ -408,14 +425,35 @@ class ReservationInspector(QWidget):
     def current(self) -> Reservation | None:
         if self.res is None:
             return None
-        d = self.day.date().toPython()
-        s = datetime.combine(d, self.start.time().toPython())
-        e = datetime.combine(d, self.end.time().toPython())
-        if e <= s:  # ends after midnight (overnight)
+        s = datetime.combine(self.day.date().toPython(), self.start.time().toPython())
+        e = datetime.combine(self.end_day.date().toPython(), self.end.time().toPython())
+        if e <= s and self.end_day.date() == self.day.date():  # same day, earlier time: ends after midnight
             e += timedelta(days=1)
         r = Reservation(self.res.id, self.eq.currentData() or "", self.eq.currentText(), self.person.currentText().strip(),
                         s, e, self.purpose.text().strip(), int(self.notify.currentData() or 0), self.res.created)
         return r
+
+    def _start_day_moved(self, d: QDate) -> None:
+        """Moving the start's date moves the end by the same number of days."""
+        shift = self._last_day.daysTo(d)
+        self._last_day = d
+        self.end_day.blockSignals(True)
+        self.end_day.setDate(self.end_day.date().addDays(shift))
+        self.end_day.blockSignals(False)
+        self._changed()
+
+    def _changed(self) -> None:
+        self._length_text()
+        self.page.preview(self.current())
+
+    def _length_text(self) -> None:
+        r = self.current()
+        if r is None or r.end <= r.start:
+            self.length.setText("")
+            return
+        m = int((r.end - r.start).total_seconds() // 60)
+        d, h, mm = m // 1440, m % 1440 // 60, m % 60
+        self.length.setText("길이 " + (" ".join(x for x in (f"{d}일" if d else "", f"{h}시간" if h else "", f"{mm}분" if mm else "") if x) or "0분"))
 
     def show_problem(self, text: str) -> None:
         self.warn.setText(text)
@@ -782,7 +820,8 @@ class ReservationCard(QFrame):
             if not e.available:
                 now_text = "점검 중"
             else:
-                now_text = f"{cur.person} · ~{cur.end:%H:%M}" if cur else "비어 있음"
+                now_text = (f"{cur.person} · ~{cur.end:%H:%M}" if cur.end.date() == now.date()
+                            else f"{cur.person} · ~{cur.end:%m/%d %H:%M}") if cur else "비어 있음"
             vals = [e.name, now_text, nxt.person if nxt else "—",
                     (nxt.when() if nxt and nxt.start.date() != now.date() else
                      f"{nxt.start:%H:%M}–{nxt.end:%H:%M}") if nxt else ""]

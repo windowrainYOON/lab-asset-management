@@ -522,7 +522,7 @@
         el('div.bf-head', icon(out ? 'bigmoon' : warn ? 'bigwarn' : 'bigcheck', 'bigok' + (out ? ' night' : warn ? ' warn' : '')),
           el('div.bf-tx', el('div.bf-t', title),
             r.time ? el('div.bf-time', r.time) : el('div.bf-time.word', r.text || ''),
-            el('div.bf-who', who)), badge),
+            el('div.bf-who', who), badge ? el('div.bf-badge', badge) : null)),
         seg, footnote(note),
         briefingView(b, r.kind),
         el('div.bottom-act', el('button.hig-button.hig-button--prominent.hig-button--full.big', { onclick: function () {
@@ -950,7 +950,7 @@
         var mine = r.reservations.filter(function (x) { return x.mine && x.end > r.now; });
         return [chipsRow, mine.length ? list(mine.map(function (x) {
           var e = eqs.filter(function (q) { return q.id === x.equipmentId; })[0];
-          return row({ title: x.equipment, sub: shortDay(x.start.slice(0, 10)) + ' ' + hm(x.start) + '–' + hm(x.end) + (x.purpose ? ' · ' + x.purpose : ''),
+          return row({ title: x.equipment, sub: shortDay(x.start.slice(0, 10)) + ' ' + spanText(x.start, x.end) + (x.purpose ? ' · ' + x.purpose : ''),
             lead: el('span.sw', { style: 'background:' + safeColor(e && e.color) }),
             onclick: function () { resSheet(x, x.start.slice(0, 10), null, r); } });
         })) : el('p.empty-note', '앞으로 30일 동안 내 예약이 없어요.'), footnote('예약을 누르면 수정하거나 취소할 수 있어요.')];
@@ -1017,7 +1017,8 @@
           'px;height:' + Math.max(16, y(g.b) - y(g.a) - 2) + 'px;background:color-mix(in srgb,' + color + ' ' + a + '%,transparent)',
           onclick: function (ev) { ev.stopPropagation(); resSheet(x, x.start.slice(0, 10), null, data); } },
           x.person + (x.mine && !week ? ' (나)' : ''),
-          el('small', week ? hm(x.start) : hm(x.start) + '–' + hm(x.end) + (x.purpose ? ' · ' + x.purpose : '')));
+          el('small', week ? (x.start.slice(0, 10) === days[g.i] ? hm(x.start) : '이어서')
+            : spanText(x.start, x.end) + (x.purpose ? ' · ' + x.purpose : '')));
         inner.appendChild(b);
       });
     });
@@ -1120,6 +1121,17 @@
   }
   function toMin(stamp) { return +stamp.slice(11, 13) * 60 + +stamp.slice(14, 16); }
   function minText(m) { return pad(Math.floor(m / 60)) + ':' + pad(m % 60); }
+  /** "09:00–18:00", or with the end's date when it ends on a later day: "09:00 – 12월 6일 (토) 18:00" (00:00 = 24:00 of the day before). */
+  function spanText(start, end) {
+    var ed = String(end).slice(0, 10), eh = hm(end);
+    if (eh === '00:00') { ed = addDays(ed, -1); eh = '24:00'; }
+    return ed === String(start).slice(0, 10) ? hm(start) + '–' + eh : hm(start) + ' – ' + shortDay(ed) + ' ' + eh;
+  }
+  /** 90 → "1시간 30분", 50 → "2일 2시간" */
+  function lengthText(hours) {
+    var m = Math.round(hours * 60), d = Math.floor(m / 1440), h = Math.floor(m % 1440 / 60), mm = m % 60;
+    return [d ? d + '일' : '', h ? h + '시간' : '', mm ? mm + '분' : ''].filter(Boolean).join(' ') || '0분';
+  }
 
   /** A small centered "…중" box while a save and the refresh after it run. */
   function busyHud(text) {
@@ -1150,17 +1162,22 @@
     preset = preset || {};
     var eqSel = select(equipment.filter(function (e) { return res || e.state !== '점검 중'; }).map(function (e) { return [e.id, e.name]; }), res ? res.equipmentId : preset.eq || '');
     var date = el('input.hig-input', { type: 'date', value: res ? res.start.slice(0, 10) : day });
+    var endDate = el('input.hig-input', { type: 'date', value: res ? endDay(res.end) : day });
     var startSel = select([], ''), endSel = select([], '');
     var purpose = el('input.hig-input', { value: res ? res.purpose : '', maxlength: 300, placeholder: '예: 세포 이미징' });
     var notify = select([[0, '없음'], [10, '10분 전'], [30, '30분 전'], [60, '1시간 전']], res ? res.notify : 30);
     var check = el('div.okline');
     var dayRes = (data && data.reservations) || [];
+    var loaded = { from: day, to: day };   // the days dayRes covers
     var started = res && res.start <= nowStamp();
     function eqNow() { return equipment.filter(function (e) { return e.id === eqSel.input.value; })[0] || equipment[0]; }
     function fill(sel, from, to, step, value) {
       sel.input.textContent = '';
       for (var t = from; t <= to; t += step) sel.input.appendChild(el('option', { value: minText(t), selected: minText(t) === value ? true : null }, minText(t)));
     }
+    /** The end's date as shown: a booking that ends at 00:00 ends on the day before at 24:00. */
+    function endDay(stamp) { return hm(stamp) === '00:00' ? addDays(stamp.slice(0, 10), -1) : stamp.slice(0, 10); }
+    function endHm(stamp) { return hm(stamp) === '00:00' ? '24:00' : hm(stamp); }
     function times() {
       var eq = eqNow(), step = eq ? eq.step : 30;
       var s0 = res ? hm(res.start) : preset.start || '';
@@ -1177,45 +1194,68 @@
         while (m0 < 22 * 60 && busy(m0)) m0 += step;
         s0 = minText(m0);
       }
-      var keepS = startSel.input.value || s0, keepE = endSel.input.value || (res ? hm(res.end) : preset.end || '');
+      var keepS = startSel.input.value || s0, keepE = endSel.input.value || (res ? endHm(res.end) : preset.end || '');
       fill(startSel, 0, 24 * 60 - step, step, keepS || '09:00');
       if (!startSel.input.value) startSel.input.selectedIndex = Math.floor(9 * 60 / step);
       var s = toMin('0000-00-00 ' + startSel.input.value);
-      if (!keepE || toMin('0000-00-00 ' + keepE) <= s) keepE = minText(Math.min(s + step * Math.max(1, Math.round(60 / step)), 24 * 60));
-      fill(endSel, s + step, 24 * 60, step, keepE === '24:00' ? '24:00' : keepE);
+      if (endDate.value < date.value) endDate.value = date.value;
+      var sameDay = endDate.value === date.value;
+      // the same day: after the start, up to 24:00 · a later day: the whole day from 00:00
+      if (sameDay && (!keepE || keepE !== '24:00' && toMin('0000-00-00 ' + keepE) <= s)) keepE = minText(Math.min(s + step * Math.max(1, Math.round(60 / step)), 24 * 60));
+      if (!sameDay && keepE === '24:00') keepE = '00:00';
+      if (sameDay) fill(endSel, s + step, 24 * 60, step, keepE);
+      else fill(endSel, 0, 24 * 60 - step, step, keepE || startSel.input.value);
       validate();
     }
-    function validate() {
-      var eq = eqNow();
-      var s = date.value + ' ' + startSel.input.value, e = endSel.input.value === '24:00' ? addDays(date.value, 1) + ' 00:00' : date.value + ' ' + endSel.input.value;
-      var problem = '';
-      if (eq && eq.state === '점검 중' && !res) problem = '점검 중인 장비예요';
-      else if (eq && eq.maxHours && (toMinFull(e) - toMinFull(s)) / 60 > eq.maxHours) problem = '한 번에 ' + eq.maxHours + '시간까지예요';
-      else if (!res && s < nowStamp()) problem = '지난 시각이에요';
-      else if (date.value === day || !data) {
-        var clash = dayRes.filter(function (x) { return x.equipmentId === (eq && eq.id) && (!res || x.id !== res.id) && s < x.end && x.start < e; })[0];
-        if (clash) problem = clash.person + '님 예약(' + hm(clash.start) + '–' + hm(clash.end) + ')과 겹쳐요';
-      }
-      check.textContent = '';
-      check.appendChild(problem ? status('error', problem, true) : status('success', '비어 있어요' + (eq ? ' · ' + eq.step + '분 단위' + (eq.maxHours ? ' · 최대 ' + eq.maxHours + '시간' : '') : ''), true));
+    function stamps() {
+      var s = date.value + ' ' + startSel.input.value;
+      var e = endSel.input.value === '24:00' ? addDays(endDate.value, 1) + ' 00:00' : endDate.value + ' ' + endSel.input.value;
       return { s: s, e: e };
     }
+    function validate() {
+      var eq = eqNow(), t = stamps(), s = t.s, e = t.e;
+      var hours = (toMinFull(e) - toMinFull(s)) / 60;
+      var problem = '';
+      if (eq && eq.state === '점검 중' && !res) problem = '점검 중인 장비예요';
+      else if (e <= s) problem = '끝이 시작보다 늦어야 해요';
+      else if (eq && eq.maxHours && hours > eq.maxHours) problem = '한 번에 ' + eq.maxHours + '시간까지예요';
+      else if (!res && s < nowStamp()) problem = '지난 시각이에요';
+      else {
+        var clash = dayRes.filter(function (x) { return x.equipmentId === (eq && eq.id) && (!res || x.id !== res.id) && s < x.end && x.start < e; })[0];
+        if (clash) problem = clash.person + '님 예약(' + spanText(clash.start, clash.end) + ')과 겹쳐요';
+      }
+      check.textContent = '';
+      check.appendChild(problem ? status('error', problem, true)
+        : status('success', '비어 있어요 · ' + lengthText(hours) + (eq ? ' · ' + eq.step + '분 단위' + (eq.maxHours ? ' · 최대 ' + eq.maxHours + '시간' : '') : ''), true));
+      return t;
+    }
     function toMinFull(stamp) { return dateOf(stamp.slice(0, 10)).getTime() / 60000 + toMin(stamp); }
+    /** Bookings on every day the form covers (asked again when the dates leave what is loaded). */
+    function reload() {
+      var from = date.value, to = endDate.value < from ? from : endDate.value;
+      if (data && from >= loaded.from && to <= loaded.to) { validate(); return; }
+      api('reservation.list', { from: from, to: to }).then(function (r) { dayRes = r.reservations; loaded = { from: from, to: to }; validate(); },
+        function () { dayRes = []; validate(); });
+    }
     eqSel.input.addEventListener('change', times);
-    startSel.input.addEventListener('change', function () { endSel.input.value = ''; times(); });
+    startSel.input.addEventListener('change', function () { if (endDate.value === date.value) endSel.input.value = ''; times(); });
     endSel.input.addEventListener('change', validate);
-    date.addEventListener('change', function () {
-      if (date.value === day) { dayRes = (data && data.reservations) || []; validate(); return; }
-      api('reservation.list', { from: date.value, to: date.value }).then(function (r) { dayRes = r.reservations; validate(); }, function () { dayRes = []; validate(); });
+    var lastDate = date.value;
+    date.addEventListener('change', function () {   // moving the start moves the end by the same days
+      if (date.value && lastDate && endDate.value) endDate.value = addDays(endDate.value, Math.round((dateOf(date.value) - dateOf(lastDate)) / 864e5));
+      lastDate = date.value;
+      times(); reload();
     });
+    endDate.addEventListener('change', function () { times(); reload(); });
     if (started) { eqSel.input.disabled = true; date.disabled = true; startSel.input.disabled = true; }
     var body = el('form.hig-form.regf', { onsubmit: function (ev) { ev.preventDefault(); } },
-      formRow('장비', eqSel), formRow('날짜', date),
-      el('div.two', formRow('시작', startSel), formRow('끝', endSel)), check,
+      formRow('장비', eqSel),
+      el('div.dt', formRow('시작', date), formRow('', startSel)),
+      el('div.dt', formRow('끝', endDate), formRow('', endSel)), check,
       formRow('용도', purpose), formRow('알림', notify),
       res && !res.mine ? footnote(res.person + '님의 예약이에요. 바꾸면 기록에 남아요.') : footnote('예약자는 내 이름으로 들어가요. 저장할 때 서버가 겹침·단위·최대 시간을 다시 확인해요.' + (started ? ' 이미 시작한 예약은 끝 시각만 바꿀 수 있어요.' : '')),
       res ? el('div.cancel-row', el('button.hig-delete.hig-delete--label', { type: 'button', onclick: function () {
-        ask('예약을 취소할까요?', res.equipment + ' ' + shortDay(res.start.slice(0, 10)) + ' ' + hm(res.start) + '–' + hm(res.end), '예약 취소', true).then(function (yes) {
+        ask('예약을 취소할까요?', res.equipment + ' ' + shortDay(res.start.slice(0, 10)) + ' ' + spanText(res.start, res.end), '예약 취소', true).then(function (yes) {
           if (!yes) return;
           savingWith('취소하는 중…', '예약을 취소했어요', function () { return write('reservation.cancel', { id: res.id }, '취소할'); }, sh).catch(failed);
         });
@@ -1224,10 +1264,11 @@
       var t = validate();
       var payload = { equipmentId: eqSel.input.value, start: t.s, end: t.e, purpose: purpose.value, notify: +notify.input.value };
       if (res) payload.id = res.id;
-      return savingWith(res ? '바꾸는 중…' : '예약 추가 중…', res ? '예약을 고쳤어요' : '예약했어요 · ' + hm(t.s) + '–' + (t.e.slice(11, 16) === '00:00' ? '24:00' : hm(t.e)),
+      return savingWith(res ? '바꾸는 중…' : '예약 추가 중…', res ? '예약을 고쳤어요' : '예약했어요 · ' + spanText(t.s, t.e),
         function () { return write(res ? 'reservation.update' : 'reservation.create', payload, '바꿀'); }, sh);
     });
     times();
+    if (endDate.value !== date.value) reload();
   }
 
   // ---------- 업무 ----------
