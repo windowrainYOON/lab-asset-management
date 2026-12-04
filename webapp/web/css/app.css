@@ -391,3 +391,9 @@ main.view > * { transition: opacity .2s; }
 .vote.result .vbar i { background: var(--label-tertiary); }
 .vote.result .vrow.win .vbar i { background: var(--accent); }
 .half [hidden], .disc [hidden] { display: none !important; }
+/* reservation sheet: 시작 / 끝 = date + time on one line, so a booking can run over several days */
+.dt { display: grid; grid-template-columns: 1.35fr 1fr; gap: 10px; align-items: end; }
+.dt .hig-form-row__label:empty { display: none; }
+/* tag result card: the badge (정시 출근 · 지각 · 감안) sits under the name line, so the title and time keep the full width */
+.bf-badge { margin-top: 6px; }
+.bf-badge .hig-status { display: inline-flex; }
