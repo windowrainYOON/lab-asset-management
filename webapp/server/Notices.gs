@@ -12,15 +12,45 @@
  *   투표 참여  who has voted (names).
  * Votes can be changed or taken back until 마감. Once someone has voted, the kind of poll and the
  * existing choices stay; only new choices and the deadline can change.
+ *
+ * 게시 시각 (optional) "YYYY-MM-DD HH:MM": a scheduled notice. Until then it is left out of the
+ * list, 요약, the widget and the briefings (the desktop app's list shows it as 예약); its 날짜 is
+ * the same time. 메일 받는 사람: names; sendPendingNoticeMails (the 5-minute trigger) mails them
+ * at 게시 시각 (or at once) and stamps 메일 보냄, so nobody gets it twice.
  */
 var POLL_COLS_ = ['투표', '투표 결과', '투표 참여'];
+var POST_COLS_ = ['게시 시각', '메일 받는 사람', '메일 보냄'];
+var NOTICE_MAIL_DAYS_ = 3;   // a stamp-less row older than this is not mailed any more
 
 function noticeRow_(r) {
   return {
     id: r.ID, date: r['날짜'] || '', title: r['제목'] || '', body: r['내용'] || '', author: r['작성자'] || '',
     pinned: truthy_(r['중요']), readers: splitNames_(String(r['열람'] || '').replace(/\n/g, ',')),
-    poll: pollParse_(r['투표'], r['투표 결과'], r['투표 참여'])
+    poll: pollParse_(r['투표'], r['투표 결과'], r['투표 참여']),
+    publishAt: stampOf_(r['게시 시각']), mailTo: splitNames_(String(r['메일 받는 사람'] || '').replace(/\n/g, ',')),
+    mailed: String(r['메일 보냄'] || '')
   };
+}
+
+function stampOf_(v) {
+  var m = String(v || '').replace('T', ' ').match(/(\d{4}-\d{2}-\d{2}) (\d{1,2}):(\d{2})/);
+  return m ? m[1] + ' ' + ('0' + m[2]).slice(-2) + ':' + m[3] : '';
+}
+
+/** Out already (not a scheduled notice still waiting for its 게시 시각). */
+function noticeOut_(n) { return !n.publishAt || stamp_() >= n.publishAt; }
+
+/** The choice texts with the most votes after 마감 (all on a tie), '' before or with none. */
+function pollResult_(p) {
+  if (!p || !pollClosed_(p)) return '';
+  var counts = pollCounts_(p), top = Math.max.apply(null, counts.concat([0]));
+  if (!top) return '투표 없음';
+  return p.options.filter(function (o, i) { return counts[i] === top; }).join(' · ');
+}
+
+/** Lab members and whether a mail can reach them (the sheet's 받는 사람 chips). */
+function noticePeople_() {
+  return members_().map(function (m) { return { name: m.name, mail: !!m.email }; });
 }
 
 // ---- poll text ----------------------------------------------------------------------------
@@ -114,7 +144,7 @@ function pollView_(n, member) {
       return { text: o, count: counts[i], mine: mine.indexOf(i) >= 0,
                names: p.anonymous ? [] : Object.keys(p.ballots).filter(function (k) { return p.ballots[k].indexOf(i) >= 0; }) };
     }),
-    anonymous: p.anonymous, multi: p.multi, deadline: p.deadline, closed: pollClosed_(p),
+    anonymous: p.anonymous, multi: p.multi, deadline: p.deadline, closed: pollClosed_(p), result: pollResult_(p),
     voted: p.voters.length, total: names.concat(p.voters.filter(function (v) { return names.indexOf(v) < 0; })).length,
     notYet: names.filter(function (x) { return !includesName_(p.voters, x); }),
     hasBallots: hasBallots_(p)
@@ -137,12 +167,13 @@ function noticeList_(body, member) {
   var total = members_().length;
   return {
     members: total,
-    notices: noticesAll_().map(function (n) {
+    people: noticePeople_(),
+    notices: noticesAll_().filter(noticeOut_).map(function (n) {
       var p = n.poll;
       return { id: n.id, date: n.date, title: n.title, author: n.author, pinned: n.pinned,
                preview: n.body.replace(/\s+/g, ' ').slice(0, 80), readCount: n.readers.length,
                read: includesName_(n.readers, member.name), mine: samePerson_(n.author, member.name),
-               vote: p ? { anonymous: p.anonymous, voted: p.voters.length, closed: pollClosed_(p),
+               vote: p ? { anonymous: p.anonymous, voted: p.voters.length, closed: pollClosed_(p), result: pollResult_(p),
                            waiting: !pollClosed_(p) && !includesName_(p.voters, member.name) } : null };
     })
   };
@@ -153,6 +184,7 @@ function noticeGet_(body, member, device) {
   var n = null;
   noticesAll_().forEach(function (x) { if (x.id === body.id) n = x; });
   if (!n) throw fail_('지워진 공지예요.', 'gone');
+  if (!noticeOut_(n)) throw fail_('아직 올라가지 않은 예약 공지예요 (' + n.publishAt + ').', 'gone');
   if (!includesName_(n.readers, member.name)) {
     withLock_(function () {
       var t = table_(book_('notices'), 0);
@@ -168,9 +200,10 @@ function noticeGet_(body, member, device) {
     });
   }
   var names = members_().map(function (m) { return m.name; });
-  var out = { id: n.id, date: n.date, title: n.title, body: n.body, author: n.author, pinned: n.pinned, readers: n.readers };
+  var out = { id: n.id, date: n.date, title: n.title, body: n.body, author: n.author, pinned: n.pinned, readers: n.readers,
+              mailTo: n.mailTo, mailed: n.mailed };
   out.poll = pollView_(n, member);
-  return { notice: out, members: names, mine: samePerson_(n.author, member.name) };
+  return { notice: out, members: names, people: noticePeople_(), mine: samePerson_(n.author, member.name) };
 }
 
 /** body.poll from the phone → a poll (or null), merged with the one already on the sheet. */
@@ -234,16 +267,69 @@ function noticeInput_(body) {
   return { '제목': title, '내용': String(body.body || '').slice(0, 20000), '중요': body.pinned ? '★' : '' };
 }
 
+/** body.publishAt ('' = now) and body.mailTo (names) → the 게시 시각 / 메일 받는 사람 cells. */
+function postInput_(body) {
+  var at = stampOf_(body.publishAt);
+  if (body.publishAt && !at) throw fail_('올라가는 시각을 다시 골라 주세요.', 'rule');
+  if (at && at <= stamp_()) throw fail_('올라가는 시각을 지금보다 뒤로 정해 주세요. 바로 올리려면 ‘지금’을 고르세요.', 'rule');
+  var to = [];
+  (Array.isArray(body.mailTo) ? body.mailTo : []).forEach(function (x) {
+    var m = memberByName_(x);
+    if (m && m.email && to.indexOf(m.name) < 0) to.push(m.name);
+  });
+  if (body.mailOn && !to.length) throw fail_('메일 받을 사람을 한 명 이상 골라 주세요.', 'rule');
+  return { at: at, to: to };
+}
+
+/** Mail a notice to its 메일 받는 사람 (from the script owner's account). True when sent. */
+function noticeMail_(rec) {
+  var to = splitNames_(String(rec['메일 받는 사람'] || '').replace(/\n/g, ',')).map(function (x) {
+    var m = memberByName_(x); return m && m.email;
+  }).filter(function (e) { return e; });
+  if (!to.length) return false;
+  var p = pollParse_(rec['투표'], '', '');
+  var text = rec['작성자'] + '님이 공지를 올렸습니다 (' + rec['날짜'] + ').\n\n' + rec['제목'] + '\n\n' + rec['내용'] +
+    (p ? '\n\n[투표] ' + p.options.join(' / ') + (p.deadline ? ' · 마감 ' + p.deadline : '') +
+         '\n웹앱이나 데스크톱 앱의 공지사항에서 투표할 수 있어요.' : '\n\n웹앱이나 데스크톱 앱의 공지사항에서 볼 수 있어요.');
+  return sendMail_(to.join(','), '[연구실 공지] ' + rec['제목'], text);
+}
+
+/** Time trigger (rides on installRequestMail's 5-minute one): mail notices whose 게시 시각 has
+ * come (or that have none) and that are not stamped yet. */
+function sendPendingNoticeMails() {
+  var t = table_(book_('notices'), 0);
+  if (t.rows.every(function (r) { return !r['메일 받는 사람'] || r['메일 보냄']; })) return 0;
+  var now = stamp_(), since = stamp_(new Date(now_().getTime() - NOTICE_MAIL_DAYS_ * 86400000)), n = 0;
+  return withLock_(function () {
+    t = table_(book_('notices'), 0);
+    t.rows.filter(function (r) {
+      var at = stampOf_(r['게시 시각']) || String(r['날짜'] || '');
+      return r.ID && r['메일 받는 사람'] && !r['메일 보냄'] && at <= now && at >= since;
+    }).forEach(function (r) {
+      if (noticeMail_(r)) { t.update(r.ID, { '메일 보냄': stamp_() }); n++; }
+    });
+    if (n) flushRole_('notices');
+    return n;
+  });
+}
+
 /** action notice.create: {title, body, pinned, poll?: {options, anonymous, multi, deadline}} */
 function noticeCreate_(body, member, device) {
   var fields = noticeInput_(body);
   var poll = pollInput_(body.poll, null);
+  var post = postInput_(body);
   return withLock_(function () {
     var t = table_(book_('notices'), 0);
     if (poll) POLL_COLS_.forEach(function (c) { t.ensureColumn(c); });
-    var rec = { 'ID': newId_(t.ids()), '날짜': stamp_(), '작성자': member.name, '열람': member.name };
+    if (post.at || post.to.length) POST_COLS_.forEach(function (c) { t.ensureColumn(c); });
+    var rec = { 'ID': newId_(t.ids()), '날짜': post.at || stamp_(), '작성자': member.name, '열람': member.name };
     for (var k in fields) rec[k] = fields[k];
     if (poll) { var pc = pollCells_(poll); for (var c in pc) rec[c] = pc[c]; }
+    if (post.at) rec['게시 시각'] = post.at;
+    if (post.to.length) {
+      rec['메일 받는 사람'] = post.to.join(', ');
+      if (!post.at && noticeMail_(rec)) rec['메일 보냄'] = stamp_();
+    }
     t.append(rec);
     audit_(member.name, device, '공지 쓰기', '공지사항', rec.ID, null, rec);
     flushRole_('notices');
@@ -259,6 +345,14 @@ function noticeUpdate_(body, member, device) {
     var rec = t.byId(body.id);
     if (!rec) throw fail_('그 사이에 지워진 공지예요.', 'gone');
     needConfirm_(rec['작성자'], member, body, '공지');
+    if ('publishAt' in body || 'mailTo' in body) {
+      var was = noticeRow_(rec), post = postInput_(body);
+      if (post.at || post.to.length || was.publishAt || was.mailTo.length) POST_COLS_.forEach(function (c) { t.ensureColumn(c); });
+      fields['게시 시각'] = post.at;
+      if (post.at) fields['날짜'] = post.at;
+      else if (was.publishAt && !noticeOut_(was)) fields['날짜'] = stamp_();   // a scheduled one, posted now
+      if (!was.mailed) fields['메일 받는 사람'] = post.to.join(', ');
+    }
     if ('poll' in body) {
       var old = noticeRow_(rec).poll;
       var poll = pollInput_(body.poll, old);
@@ -270,6 +364,10 @@ function noticeUpdate_(body, member, device) {
     }
     var ch = t.update(body.id, fields);
     if (Object.keys(ch.after).length) audit_(member.name, device, '공지 고치기', '공지사항', body.id, ch.before, ch.after);
+    var now = t.byId(body.id);
+    if (now && now['메일 받는 사람'] && !now['메일 보냄'] && noticeOut_(noticeRow_(now)) && noticeMail_(now)) {
+      t.update(body.id, { '메일 보냄': stamp_() });
+    }
     flushRole_('notices');
     return { id: body.id };
   });

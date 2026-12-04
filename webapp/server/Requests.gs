@@ -121,6 +121,7 @@ function requestAck_(body, member, device) {
 
 /** Time trigger: mail the requests the desktop app added (empty 메일 cell, made in the last few days). */
 function sendPendingRequestMails() {
+  try { sendPendingNoticeMails(); } catch (e) { Logger.log('공지 메일: ' + e); }   // 예약·데스크톱 공지 메일도 여기서
   var book = book_('work');
   if (!book.getSheetByName(REQ_TAB_)) return 0;
   var since = stamp_(new Date(now_().getTime() - REQ_MAIL_DAYS_ * 86400000));
@@ -140,5 +141,5 @@ function installRequestMail() {
     if (t.getHandlerFunction() === 'sendPendingRequestMails') ScriptApp.deleteTrigger(t);
   });
   ScriptApp.newTrigger('sendPendingRequestMails').timeBased().everyMinutes(5).create();
-  Logger.log('데스크톱에서 보낸 업무 요청을 5분마다 메일로 보냅니다.');
+  Logger.log('데스크톱에서 보낸 업무 요청과 공지(예약 공지 포함) 메일을 5분마다 보냅니다.');
 }

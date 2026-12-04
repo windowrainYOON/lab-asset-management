@@ -341,3 +341,53 @@ main.view > * { transition: opacity .2s; }
   font: 600 16px/22px var(--font-sans); padding: 0; cursor: pointer; }
 .vseg { margin-left: auto; }
 .vdl { margin-left: auto; max-width: 60%; border: 0; background: transparent; text-align: right; }
+
+/* ---- 공지 쓰기: title + body fill the screen; options in the ‘게시 설정’ half sheet ---- */
+.hig-sheet.app-sheet.compose { height: 92vh; display: flex; flex-direction: column; overflow: hidden; }
+.compose .cbox { flex: 1; min-height: 0; display: flex; flex-direction: column; border-radius: 12px;
+  background: var(--hig-field-bg, var(--fill-tertiary)); overflow: hidden; }
+.compose .ct, .compose .cb { border: 0; border-radius: 0; background: transparent; padding: 12px 16px; box-shadow: none; }
+.compose .ct:focus, .compose .cb:focus { outline: none; box-shadow: none; border-color: var(--separator); }
+.compose .ct { flex: none; font: 600 17px/22px var(--font-sans); border-bottom: 1px solid var(--separator); }
+.compose .cb { flex: 1; min-height: 0; resize: none; overflow-y: auto; padding: 16px; font: 400 17px/24px var(--font-sans); }
+.hig-scrim.light { opacity: calc(var(--opacity-scrim) * .6); }
+.hig-sheet.app-sheet.half { background: var(--grouped-background); height: 50vh; max-height: 92vh; display: flex; flex-direction: column; overflow: hidden;
+  padding-bottom: 0; transition: height var(--hig-dur, .2s) var(--hig-ease, ease); }
+.hig-sheet.app-sheet.half.full { height: 92vh; }
+.half .hig-sheet__grabber, .half .sheet-bar { touch-action: none; cursor: grab; }
+.half-body { flex: 1; min-height: 0; overflow-y: auto; padding-bottom: 12px; }
+.half-foot { flex: none; padding: 10px 0 calc(env(safe-area-inset-bottom) + 14px); border-top: 1px solid var(--separator);
+  background: inherit; }
+.half-foot .gobtn { width: 100%; min-height: var(--hig-ctl-lg, 44px); }
+.half-foot .err:empty { display: none; }
+.dlabel { margin: 16px 16px 6px; font: 400 13px/18px var(--font-sans); color: var(--label-secondary); }
+.dgroup, .disc { margin: 0; border-radius: 12px; background: var(--hig-raised, var(--background-secondary)); padding: 4px 16px; }
+.dgroup > .hig-segmented { margin: 8px 0; }
+.drow { display: flex; align-items: center; gap: 10px; min-height: 44px; }
+.drow + .drow { border-top: 1px solid var(--separator); }
+.dk, .dtitle { font: 400 17px/22px var(--font-sans); }
+.dtitle { flex: 1; min-width: 0; }
+.drow .hig-switch, .drow .vseg, .drow .vdl { margin-left: auto; }
+/* 투표 붙이기 disclosure: header line; checked → level 1 rows, then the choices box (level 2) */
+.dhead { display: flex; align-items: center; gap: 10px; min-height: 44px; cursor: pointer; }
+.dchev { color: var(--label-secondary); font-size: 15px; }
+.dbody { border-top: 1px solid var(--separator); padding-bottom: 10px; }
+.dbody[hidden] { display: none; }
+.dinner { margin-top: 8px; border-radius: 10px; background: var(--fill-quaternary, var(--fill-tertiary)); padding: 6px 12px 8px; }
+.dsub { font: 400 13px/18px var(--font-sans); color: var(--label-secondary); padding: 2px 0 4px; }
+.voptrow { display: flex; align-items: center; gap: 8px; min-height: 40px; }
+.voptrow + .voptrow { border-top: 1px solid var(--separator); }
+.vadd { border: 0; background: transparent; color: var(--accent); font: 400 15px/20px var(--font-sans); padding: 8px 0; }
+.dnote { margin-top: 8px; font: 400 13px/18px var(--font-sans); color: var(--label-secondary); }
+/* 메일 받는 사람 chips */
+.mall { display: flex; align-items: center; gap: 4px; margin-left: auto; }
+.mall .dot { color: var(--label-tertiary); }
+.mchips { display: flex; flex-wrap: wrap; gap: 6px; padding: 4px 0 10px; }
+.mchip[aria-pressed="true"] { background: var(--accent); color: #fff; }
+.mchip:disabled { opacity: .45; border: 1px dashed var(--separator-opaque, var(--separator)); }
+/* 투표 결과 after 마감 */
+.vote.result .vrow.win .hig-list__title { font-weight: 600; }
+.vwin { margin-left: 6px; padding: 1px 6px; border-radius: 6px; background: var(--accent); color: #fff; font: 600 11px/16px var(--font-sans); vertical-align: 1px; }
+.vote.result .vbar i { background: var(--label-tertiary); }
+.vote.result .vrow.win .vbar i { background: var(--accent); }
+.half [hidden], .disc [hidden] { display: none !important; }
