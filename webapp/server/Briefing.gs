@@ -23,14 +23,7 @@ function personalBrief_(member) {
   var out = { week: { from: from, to: to }, tomorrow: tomorrow };
   var parts = {
     // my duties this week, plus older ones that are still not done (first)
-    duties: function () {
-      var last = to > tomorrow ? to : tomorrow;
-      return workData_().tasks.filter(function (t) {
-        return !t.done && t.date && t.date <= last && includesName_(t.people, member.name);
-      }).map(function (t) {
-        return { id: t.id, title: t.title || t.project, project: t.project, date: t.date, overdue: t.date < today };
-      }).filter(function (t) { return t.overdue || t.date >= from; });
-    },
+    duties: function () { return myDuties_(member, today); },
     // 업무 요청 to me that I have not checked yet
     asks: function () { return requestsToMe_(member); },
     // order requests where I am the person in charge, still open
@@ -287,6 +280,8 @@ function home_(body, member) {
   out.member = member.name;
   out.now = stamp_();
   out.source = row ? { kind: 'brief', made: row.made } : { kind: 'live', made: stamp_() };
+  // 이번 주 당번 is checked off right here: always worked out now (the work file is cached)
+  try { out.duties = myDuties_(member); } catch (e) { out.duties = { error: e.userFacing ? e.message : '불러오지 못함' }; }
   try { out.attendance = attendanceToday_(member); } catch (e) { out.attendance = { error: e.userFacing ? e.message : '불러오지 못함' }; }
   if (member.manager && out.lab) {
     try { out.lab.attendance = labAttendance_(member); } catch (e) { out.lab.attendance = { error: '불러오지 못함' }; }

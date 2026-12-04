@@ -512,20 +512,59 @@ test('home answers in one call', () => {
 test('home 요약: this week\'s duties (overdue first), requests to me, my schedule', () => {
   const h = fresh();
   h.books.WRK.getSheetByName('업무').data.push(
-    ['t0000004', 'p0000001', '청소 당번', '2026-11-03', '가나다', '정리', '', ''],     // last week, not done → overdue
+    ['t0000004', 'p0000001', '청소 당번', '2026-11-02', '가나다', '정리', '', ''],     // last week, not done → overdue
     ['t0000005', 'p0000001', '청소 당번', '2026-11-17', '가나다', '청소', '', ''],     // next week → not shown
-    ['t0000006', 'p0000001', '청소 당번', '2026-11-10', '가나다', '청소', 'O', '']);   // done → not shown
+    ['t0000006', 'p0000001', '청소 당번', '2026-11-10', '가나다', '청소', 'O', '']);   // done this week → shown checked
   const o = h.as('사아자', { action: 'order.create', item: 'Anti-GFP', category: '항체' });   // 항체 → 라마바 in charge
   assert.ok(o.ok, JSON.stringify(o));
   const r = h.as('가나다', { action: 'home' });
   assert.deepStrictEqual(r.week, { from: '2026-11-09', to: '2026-11-15' });
-  assert.deepStrictEqual(r.duties.map(t => t.id + ':' + t.overdue), ['t0000004:true', 't0000002:false']);
+  assert.deepStrictEqual(r.duties.map(t => t.id + ':' + t.overdue + ':' + t.done), ['t0000004:true:false', 't0000006:false:true', 't0000002:false:false']);
   assert.deepStrictEqual(r.requests, []);
   assert.deepStrictEqual(r.schedule.map(i => i.kind + ':' + i.title), ['event:가나다 미팅']);
   const m = h.as('라마바', { action: 'home' });
   assert.deepStrictEqual(m.requests.map(x => x.item + ':' + x.requester + ':' + x.state), ['Anti-GFP:사아자:요청']);
   assert.deepStrictEqual(m.schedule.map(i => i.kind + ':' + i.title), ['reservation:공초점 현미경']);
   assert.deepStrictEqual(m.duties, []);
+});
+test('당번: each person checks their part (day kept), undo, the turn is done when all checked', () => {
+  const h = fresh();
+  const sh = h.books.WRK.getSheetByName('업무');
+  sh.data.push(['t0000007', 'p0000001', '청소 당번', '2026-11-09', '가나다, 라마바', '청소', '', '']);
+  let r = h.as('가나다', { action: 'work.check', id: 't0000007' });
+  assert.ok(r.ok && !r.done && r.day === '2026-11-11', JSON.stringify(r));
+  let d = h.as('가나다', { action: 'home' }).duties.filter(t => t.id === 't0000007')[0];
+  assert.deepStrictEqual([d.done, d.doneDay, d.from, d.to], [true, '2026-11-11', '2026-11-09', '2026-11-15']);
+  assert.ok(!h.as('라마바', { action: 'home' }).duties.filter(t => t.id === 't0000007')[0].done);
+  r = h.as('라마바', { action: 'work.check', id: 't0000007' });
+  assert.ok(r.done);
+  const row = sh.data.filter(x => x[0] === 't0000007')[0];
+  const head = sh.data[0];
+  assert.strictEqual(row[head.indexOf('완료한 사람')], '가나다 2026-11-11, 라마바 2026-11-11');
+  assert.strictEqual(row[head.indexOf('완료')], '완료');
+  r = h.as('가나다', { action: 'work.check', id: 't0000007', on: false });
+  assert.ok(r.ok && !r.done);
+  assert.strictEqual(h.as('사아자', { action: 'work.check', id: 't0000007' }).code, 'rule');   // not my turn
+});
+test('당번 필요할 때: 완료 hands to the next box today, only the next person can 이어받기', () => {
+  const h = fresh();
+  h.books.WRK.getSheetByName('프로젝트').data.push(['p0000009', '액체질소', '당번제', '가나다, 라마바, 사아자', '필요할 때', '', '', '', '', '1']);
+  h.books.WRK.getSheetByName('업무').data.push(['t0000090', 'p0000009', '액체질소', '2026-11-10', '가나다', '액체질소', '', '']);
+  let mine = h.as('가나다', { action: 'work.board' }).duties.filter(t => t.projectId === 'p0000009')[0];
+  assert.deepStrictEqual([mine.state, mine.since, mine.days], ['mine', '2026-11-10', 2]);
+  let nx = h.as('라마바', { action: 'home' }).duties.filter(t => t.projectId === 'p0000009')[0];
+  assert.deepStrictEqual([nx.state, nx.canTakeOver, nx.holder], ['next', true, ['가나다']]);
+  assert.strictEqual(h.as('사아자', { action: 'work.takeover', projectId: 'p0000009' }).code, 'rule');   // not next
+  const t = h.as('라마바', { action: 'work.takeover', projectId: 'p0000009' });
+  assert.ok(t.ok, JSON.stringify(t));
+  mine = h.as('라마바', { action: 'work.board' }).duties.filter(x => x.projectId === 'p0000009')[0];
+  assert.deepStrictEqual([mine.state, mine.since], ['mine', '2026-11-11']);
+  const sh = h.books.WRK.getSheetByName('업무'), head = sh.data[0];
+  assert.strictEqual(sh.data.filter(x => x[0] === 't0000090')[0][head.indexOf('넘김')], '라마바');
+  // 라마바 finishes: 사아자 holds it from today
+  const c = h.as('라마바', { action: 'work.check', id: mine.id });
+  assert.ok(c.done && c.next === '사아자', JSON.stringify(c));
+  assert.strictEqual(h.as('사아자', { action: 'home' }).duties.filter(x => x.projectId === 'p0000009')[0].state, 'mine');
 });
 test('work: 담당 (owner) duties are listed apart and never on the schedule', () => {
   const h = fresh();
