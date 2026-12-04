@@ -72,7 +72,7 @@ function nextGroup_(p, t) {
  * 필요할 때 = taken → ended (today while open). */
 function turnSpan_(p, t, today) {
   if (!t.date) return null;
-  if (p.unit === 'week') return [t.date, addDays_(t.date, 7 * p.step - 1)];
+  if (p.unit === 'week') return [t.date, addDays_(t.date, 6)];   // N주마다: one week on, the rest empty
   if (p.unit === 'asneeded') {
     var end = t.done ? (String(t.doneAt || '').slice(0, 10) || t.date) : (today || today_());
     return [t.date, end < t.date ? t.date : end];
