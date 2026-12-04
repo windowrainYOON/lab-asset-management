@@ -122,7 +122,9 @@ body { background: var(--grouped-background); color: var(--label); font-family: 
 .hig-sheet.app-sheet { top: auto; bottom: 0; max-height: 92vh; width: min(100%, 600px); padding-bottom: calc(env(safe-area-inset-bottom) + 20px); }
 .two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .okline { margin: 6px 0 4px; font-size: 13px; }
-.ta { min-height: 150px; padding-top: 10px; resize: vertical; font: 400 17px/24px var(--font-sans); }
+/* 여러 줄 칸 (TextArea, Mobile): 위아래 12 · 좌우 16. 한 줄 칸은 hig-input의 좌우 16 그대로. */
+textarea.hig-input, .rq-ta { padding: 12px var(--hig-field-pad); scroll-padding-block: 12px; }
+.ta { min-height: 150px; resize: vertical; font: 400 17px/24px var(--font-sans); }
 .cancel-row { display: flex; justify-content: center; margin-top: 24px; }
 .me-head { display: flex; gap: 14px; align-items: center; margin: 4px 16px; padding: 8px 0; }
 .avatar { width: 56px; height: 56px; border-radius: 50%; background: var(--accent); color: #fff; display: flex; align-items: center; justify-content: center; font: 600 24px var(--font-sans); }
@@ -177,7 +179,7 @@ a.hig-list__row { color: inherit; text-decoration: none; }
 .rq-p { color: var(--label-secondary); font-size: 13px; margin-left: auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .rq-cv { color: var(--label-secondary); font-size: 13px; margin-left: 4px; }
 .rq-w.ph + .rq-cv { margin-left: auto; }
-.rq-ta { box-sizing: border-box; width: 100%; min-height: 70px; padding: 10px 12px; border: 0; border-radius: 12px; resize: none;
+.rq-ta { box-sizing: border-box; width: 100%; min-height: 70px; border: 0; border-radius: 12px; resize: none;
   background: var(--fill-quaternary); color: var(--label); font: 400 16px/22px var(--font-sans); }
 .rq-ta::placeholder { color: var(--placeholder); }
 .rq-ta:focus { outline: 2px solid var(--accent); outline-offset: 0; }
