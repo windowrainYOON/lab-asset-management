@@ -236,7 +236,13 @@
   function pad(n) { return ('0' + n).slice(-2); }
   function ymdOf(d) { return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); }
   function todayYmd() { return ymdOf(new Date()); }
-  function dateOf(ymd) { var p = ymd.split('-'); return new Date(+p[0], +p[1] - 1, +p[2]); }
+  /** 'YYYY-MM-DD…' → Date. A missing or broken value (older server code, a blank cell) falls back to today
+   * so one bad field never takes a whole screen down. */
+  function dateOf(ymd) {
+    var p = /^(\d{4})-(\d{1,2})-(\d{1,2})/.exec(String(ymd || ''));
+    if (!p) { var t = new Date(); return new Date(t.getFullYear(), t.getMonth(), t.getDate()); }
+    return new Date(+p[1], +p[2] - 1, +p[3]);
+  }
   function addDays(ymd, n) { var d = dateOf(ymd); d.setDate(d.getDate() + n); return ymdOf(d); }
   function dow(ymd) { return DAYS[dateOf(ymd).getDay()]; }
   function longDay(ymd) { var d = dateOf(ymd); return (d.getMonth() + 1) + '월 ' + d.getDate() + '일 ' + DAYS[d.getDay()] + '요일'; }
@@ -759,18 +765,25 @@
       var wk = r.week || {};
       function arr(v) { return Array.isArray(v) ? v : []; }
       function err(v) { return v && v.error ? el('p.empty-note', v.error) : null; }
+      /** One 요약 section; if it throws, only that section shows a note and the rest still render. */
+      function part(fn) {
+        try { return fn(); } catch (e) {
+          if (window.console) console.error(e);
+          return el('p.empty-note.sm', '이 부분을 표시하지 못했어요. 당겨서 새로 고쳐 보세요.');
+        }
+      }
 
       // today's schedule (mine): what has not ended yet today
       var sch = upcoming(arr(r.schedule)).filter(function (i) { return i.start.slice(0, 10) <= todayYmd(); });
       out.push(sectionHeader('오늘 일정', sch.length ? sch.length + '건' : null));
-      out.push(err(r.schedule) || (sch.length ? list(sch.map(function (i) {
+      out.push(err(r.schedule) || part(function () { return sch.length ? list(sch.map(function (i) {
         var day = i.start.slice(0, 10);
         var time = i.allDay ? (i.end && i.end.slice(0, 10) !== day ? '~' + shortDay(i.end).replace(/ \(.\)$/, '') : '종일') : hm(i.start) + '–' + hm(i.end);
         var extra = i.kind === 'reservation' ? i.purpose : i.calendar;
         return row({ icon: i.kind === 'reservation' ? 'scope' : 'cal', color: i.kind === 'reservation' ? '#0a84ff' : '#5856d6', title: i.title,
           sub: time + (extra ? ' · ' + extra : ''), trail: i.live ? el('span.pill.green', '진행 중') : null,
           onclick: function () { go(i.kind === 'reservation' ? 'res/' + todayYmd() : 'schedule'); } });
-      })) : el('p.empty-note.sm', '오늘 남은 내 일정이 없어요.')));
+      })) : el('p.empty-note.sm', '오늘 남은 내 일정이 없어요.'); }));
 
       // requests to me: 업무 요청 + order requests I handle
       var asks = arr(r.asks), orders = arr(r.requests);
@@ -785,16 +798,17 @@
       // this week's duties: check = my part of this turn is done (tap again to undo)
       var duties = arr(r.duties);
       out.push(sectionHeader('이번 주 당번', wk.from ? dutyRange(wk.from, wk.to) : null));
-      out.push(err(r.duties) || (duties.length ? list(duties.map(function (t) { return dutyRow(t, 'home'); }))
-        : el('p.empty-note.sm', '이번 주 당번이 없어요.')));
+      out.push(err(r.duties) || part(function () {
+        return duties.length ? list(duties.map(function (t) { return dutyRow(t, 'home'); })) : el('p.empty-note.sm', '이번 주 당번이 없어요.');
+      }));
 
       // all notices
       var n = r.notices || {};
       out.push(sectionHeader('공지사항', n.unread ? '안 읽음 ' + n.unread : null));
-      out.push(n.error ? el('p.empty-note', n.error) : list((n.latest || []).map(function (x) {
+      out.push(n.error ? el('p.empty-note', n.error) : part(function () { return list((n.latest || []).map(function (x) {
         return row({ icon: 'mega', color: '#ff375f', title: x.title, sub: x.author + ' · ' + whenText(x.date),
           trail: x.read ? null : el('span.udot.in'), onclick: function () { go('notice/' + x.id); } });
-      }).concat([row({ title: '공지 모두 보기', accent: true, onclick: function () { go('notices'); } })])));
+      }).concat([row({ title: '공지 모두 보기', accent: true, onclick: function () { go('notices'); } })])); }));
       out.push(el('div', { style: 'height:12px' }));
       return out;
     });
@@ -1276,7 +1290,7 @@
   }
   function md(d) { var x = dateOf(d); return (x.getMonth() + 1) + '/' + x.getDate() + ' (' + dow(d) + ')'; }
   function dutyRange(from, to) {
-    var a = dateOf(from), b = dateOf(to);
+    var a = dateOf(from), b = dateOf(to || from);
     return (a.getMonth() + 1) + '/' + a.getDate() + '–' + (a.getMonth() === b.getMonth() ? '' : (b.getMonth() + 1) + '/') + b.getDate();
   }
   function smallButton(text, kind, onclick) {
@@ -1284,6 +1298,12 @@
   }
   /** One 당번 row. where = 'home' (요약) or 'work' (업무 탭: 이어받기·완료 buttons live only here). */
   function dutyRow(t, where) {
+    // older server code sent only date (no from/to/since): fill them in instead of failing
+    t = Object.assign({}, t);
+    t.from = t.from || t.date || todayYmd();
+    t.to = t.to || t.from;
+    t.since = t.since || t.from;
+    t.project = t.project || t.title || '당번';
     var me = store('lab_member');
     function others(list_) { return (list_ || []).filter(function (n) { return n !== me; }); }
     if (t.unit === 'asneeded') {
