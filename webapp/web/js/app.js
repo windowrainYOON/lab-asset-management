@@ -31,7 +31,10 @@
     trash: '<path d="M4 7h16M9.5 7V5a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v2M6 7l.8 12a1.6 1.6 0 0 0 1.6 1.5h7.2a1.6 1.6 0 0 0 1.6-1.5L18 7"/><path d="M10 11v6M14 11v6"/>',
     tick: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
     grid: '<rect x="4" y="4" width="7" height="7" rx="2"/><rect x="13" y="4" width="7" height="7" rx="2"/><rect x="4" y="13" width="7" height="7" rx="2"/><rect x="13" y="13" width="7" height="7" rx="2"/>',
-    send: '<path d="M12 19V6M6.5 11.5 12 6l5.5 5.5"/>'
+    send: '<path d="M12 19V6M6.5 11.5 12 6l5.5 5.5"/>',
+    box: '<path d="M4 7.5 12 4l8 3.5v9L12 20l-8-3.5z"/><path d="M4 7.5 12 11l8-3.5M12 11v9"/>',
+    plane: '<path d="M4 12 20 4l-5 16-3-6.5z"/><path d="m12 13.5 3.5-4"/>',
+    tray: '<path d="M4 13.5h4l1.5 2.5h5l1.5-2.5h4"/><path d="M4 13.5 6.5 6h11l2.5 7.5V19H4z"/><path d="M12 4.5v6M9.5 8.5 12 11l2.5-2.5"/>'
   };
   function icon(name, cls) {
     var s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -284,6 +287,72 @@
       style: o.sub && o.rich !== false ? 'min-height:var(--hig-row-rich)' : null }, kids);
   }
   function list(rows) { return el('ul.hig-list.m', rows); }
+
+  // ---------- new components (draft): UnitDots · StageTrack · Ring · LaneTiles ----------
+  var ORDER_STATE_CLS = { '요청': 'info', '주문함': 'warning', '입고됨': 'success' };
+  var ORDER_STEP = { '요청': 1, '주문함': 2, '입고됨': 3 };
+  /** One dot per thing, oldest first. items: [{state, fresh, faded, empty}] */
+  function unitDots(items, label, big) {
+    return el('span.hig-units' + (big ? '.hig-units--lg' : ''), { role: 'img', 'aria-label': label || items.length + '개' }, items.map(function (u) {
+      return el('i.hig-units__dot' + (u.empty ? '.is-empty' : '.is-' + (ORDER_STATE_CLS[u.state] || u.state || 'success')) + (u.fresh ? '.is-new' : '') + (u.faded ? '.is-faded' : ''));
+    }));
+  }
+  /** 요청 → 주문함 → 입고: three dots, filled up to the current step in that state's colour. */
+  function stageTrack(state) {
+    var n = ORDER_STEP[state] || 0;
+    return el('span.hig-stage.hig-stage--' + (ORDER_STATE_CLS[state] || 'neutral'), { role: 'img', 'aria-label': state + ' 단계' },
+      [1, 2, 3].map(function (i) { return [i > 1 ? el('b' + (i <= n ? '.on' : '')) : null, el('i' + (i <= n ? '.on' : ''))]; }));
+  }
+  /** A small capacity ring (SwiftUI Gauge .accessoryCircularCapacity): value of max, text in the middle. */
+  function ring(value, max, text, warn) {
+    var r = 22.5, c = 2 * Math.PI * r, p = max ? Math.min(1, value / max) : 0;
+    var s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    s.setAttribute('viewBox', '0 0 52 52'); s.setAttribute('aria-hidden', 'true');
+    s.innerHTML = '<circle cx="26" cy="26" r="' + r + '" class="hig-ring__track"/><circle cx="26" cy="26" r="' + r + '" class="hig-ring__fill" stroke-dasharray="' + (c * p).toFixed(1) + ' ' + c.toFixed(1) + '"/>';
+    return el('span.hig-ring' + (warn ? '.is-warning' : ''), { role: 'img', 'aria-label': value + '/' + max }, s, el('span.hig-ring__value', text == null ? String(value) : text));
+  }
+  var LANES = [
+    { key: 'doing', icon: 'box', short: '진행 중', name: '내가 주문 진행 중', empty: '입고를 기다리는 주문이 없어요.' },
+    { key: 'mine', icon: 'plane', short: '내 요청', name: '내가 주문 요청함', empty: '아직 안 끝난 내 요청이 없어요.' },
+    { key: 'incoming', icon: 'tray', short: '들어온 요청', name: '나에게 들어온 요청', empty: '나에게 들어온 주문 요청이 없어요.' }];
+  function daysSince(ymd) { return ymd ? Math.round((dateOf(todayYmd()) - dateOf(ymd)) / 864e5) : 0; }
+  /** Three number tiles that pick one group; the dots under each number are its orders (faded = arrived lately). */
+  function laneTiles(groups, sel, onpick) {
+    return el('div.hig-trio.hig-trio--tabs', { role: 'tablist' }, LANES.map(function (l) {
+      var g = groups[l.key] || { open: [], arrived: 0 };
+      var dots = [];
+      for (var i = 0; i < g.arrived; i++) dots.push({ state: '입고됨', faded: true });
+      g.open.slice().reverse().forEach(function (o) { dots.push({ state: o.state, fresh: l.key === 'incoming' && daysSince(o.date) <= 1 }); });
+      return el('button.hig-trio__tile', { type: 'button', role: 'tab', 'aria-selected': l.key === sel ? 'true' : 'false', onclick: function () { onpick(l.key === sel ? '' : l.key); } },
+        el('span.hig-trio__label', icon(l.icon, 'hig-icon hig-icon--small'), l.short),
+        el('span.hig-trio__count' + (g.open.length ? '' : '.is-zero'), String(g.open.length)),
+        unitDots(dots, l.name + ' ' + g.open.length + '건' + (g.arrived ? ', 최근 입고 ' + g.arrived + '건' : '')));
+    }));
+  }
+  /** One order in a group: who/when for that group, and the steps it has gone through. */
+  function laneRow(o, lane) {
+    var me = store('lab_member');
+    var sub, age = '', late = false;
+    if (lane === 'incoming') { sub = o.requester + ' · ' + whenText(o.date); age = daysSince(o.date); late = age > 3; age = age ? age + '일째' : '오늘'; }
+    else if (lane === 'doing') { sub = (samePerson(o.requester, me) ? '내가 직접 주문' : o.requester + ' 요청') + ' · ' + (o.ordered ? shortDay(o.ordered).replace(/ \(.\)$/, '') + ' 주문' : '주문서 대기'); age = o.ordered ? (daysSince(o.ordered) ? daysSince(o.ordered) + '일째' : '오늘') : ''; }
+    else { sub = '담당 ' + (o.owner || '주문 담당') + ' · ' + (o.state === '주문함' ? (o.ordered ? shortDay(o.ordered).replace(/ \(.\)$/, '') + ' 주문함' : '주문함') : whenText(o.date) + ' 요청'); age = o.state === '요청' ? '' : (o.ordered && daysSince(o.ordered) ? daysSince(o.ordered) + '일째' : ''); }
+    return row({ lead: el('span.lane-dot.is-' + (ORDER_STATE_CLS[o.state] || 'neutral')), title: o.item, sub: sub,
+      trail: el('span.lane-end' + (late ? '.is-late' : ''), stageTrack(o.state), age ? el('span', age) : null),
+      onclick: function () { go('order/' + o.id); } });
+  }
+  function samePerson(a, b) { a = String(a || '').trim().toLowerCase(); b = String(b || '').trim().toLowerCase(); return !!a && a === b; }
+  /** {doing:{open,arrived}, …} from a full order list (each order carries .lane from the server). */
+  function lanesFromOrders(orders) {
+    var g = { doing: { open: [], arrived: 0 }, mine: { open: [], arrived: 0 }, incoming: { open: [], arrived: 0 } };
+    (orders || []).forEach(function (o) { if (!o.lane || !g[o.lane]) return; if (o.state === '입고됨') g[o.lane].arrived++; else g[o.lane].open.push(o); });
+    return g;
+  }
+  function lanesFromBrief(b) {
+    var g = {};
+    LANES.forEach(function (l) { g[l.key] = { open: Array.isArray(b[l.key]) ? b[l.key] : [], arrived: (b.arrived || {})[l.key] || 0 }; });
+    return g;
+  }
+  function firstLane(g) { return g.incoming.open.length ? 'incoming' : g.doing.open.length ? 'doing' : g.mine.open.length ? 'mine' : 'incoming'; }
   function chips(options, value, onpick) {
     return el('div.hig-filterbar', options.map(function (o) {
       return el('button.hig-chip.hig-chip--choice', { 'aria-pressed': o[0] === value ? 'true' : 'false', onclick: function () { onpick(o[0]); } }, o[1]);
@@ -793,10 +862,27 @@
           onclick: function () { go(i.kind === 'reservation' ? 'res/' + todayYmd() : 'schedule'); } });
       })) : el('p.empty-note.sm', '오늘 남은 내 일정이 없어요.'); }));
 
-      // 내 일: 당번 turns + 업무 요청 to me + order requests I handle, one list (2026-12-08)
-      out.push(err(r.duties) || err(r.asks) || err(r.requests) || part(function () {
-        var mine = myWorkList(arr(r.duties), arr(r.asks), arr(r.requests), 'home');
+      // 내 일: 당번 turns + 업무 요청 to me (+ order requests I handle, when the server has no 세 갈래 yet), one list (2026-12-08)
+      var o3 = r.orders3 && !r.orders3.error ? r.orders3 : null;
+      out.push(err(r.duties) || err(r.asks) || (o3 ? null : err(r.requests)) || part(function () {
+        var mine = myWorkList(arr(r.duties), arr(r.asks), o3 ? [] : arr(r.requests), 'home');
         return [sectionHeader('내 일', mine.left ? mine.left + '개 남음' : null), mine.node];
+      }));
+
+      // orders in three groups: 진행 중 · 내 요청 · 들어온 요청 (tiles pick one, its list below)
+      if (o3) out.push(part(function () {
+        var g = lanesFromBrief(o3);
+        if (!homeLane.pick) homeLane.pick = firstLane(g);
+        var box = el('div');
+        function draw() {
+          var l = LANES.filter(function (x) { return x.key === homeLane.pick; })[0];
+          var rows = l ? g[l.key].open : [];
+          box.replaceChildren(laneTiles(g, homeLane.pick, function (k) { homeLane.pick = k || homeLane.pick; draw(); }),
+            !l ? null : rows.length ? list(rows.slice(0, 3).map(function (o) { return laneRow(o, l.key); })
+              .concat(rows.length > 3 ? [row({ title: l.short + ' ' + (rows.length - 3) + '건 더 보기', accent: true, onclick: function () { go('orders/' + l.key); } })] : [])) : el('p.empty-note.sm', l.empty));
+        }
+        draw();
+        return el('div', sectionHeader('주문', textButton('모두 보기', function () { go('orders/lanes'); })), box);
       }));
 
       // all notices
@@ -826,7 +912,7 @@
       footnote('잘못 골랐거나 휴대폰을 같이 쓰게 됐을 때 써요. 새 휴대폰은 태그를 찍고 비밀번호와 이름을 한 번 넣으면 돼요.'),
       sectionHeader('홈 화면 위젯'),
       widgetSetup(me),
-      footnote('Scriptable 앱(무료)에서 + 로 새 스크립트를 만들고 붙여 넣은 뒤, 홈 화면을 길게 눌러 Scriptable 위젯(작게·중간)을 추가하고 위젯을 길게 눌러 스크립트를 고르면 돼요. 이 코드에는 연구실 입장 열쇠가 들어 있으니 다른 사람에게 보내지 마세요.'),
+      footnote('Scriptable 앱(무료)에서 + 로 새 스크립트를 만들고 붙여 넣은 뒤, 홈 화면을 길게 눌러 Scriptable 위젯(작게·중간)을 추가하고 위젯을 길게 눌러 스크립트를 고르면 돼요. 주문만 보는 위젯은 위젯 편집의 Parameter에 ‘주문’이라고 적어요. 이 코드에는 연구실 입장 열쇠가 들어 있으니 다른 사람에게 보내지 마세요.'),
       sectionHeader('문제가 있을 때'),
       list([row({ title: '최신 내용 다시 받기', onclick: function () { api('cache.clear').then(function () { dropSaved(null); return readAll(); }).then(function () { toast('새로 받았어요'); }, failed); } })]),
       footnote('아이폰 Safari는 이 사이트를 7일 넘게 열지 않으면 저장된 이름을 지울 수 있어요. 그러면 이름을 다시 한 번 고르면 돼요.')]);
@@ -1552,7 +1638,10 @@
       var n = r.notices || {}, o = r.orders || {};
       return [list([
         row({ icon: 'mega', color: '#ff375f', title: '공지사항', trail: n.unread ? el('span.hig-badge', String(n.unread)) : null, onclick: function () { go('notices'); } }),
-        row({ icon: 'cart', color: '#ff9500', title: '주문 요청', detail: o.handle ? '처리할 것 ' + o.handle : (o.mine ? '내 요청 ' + o.mine : ''), onclick: function () { go('orders'); } }),
+        r.orders3 && !r.orders3.error
+          ? row({ icon: 'cart', color: '#ff9500', title: '주문 요청', onclick: function () { go('orders/lanes'); },
+              sub: ['incoming', 'doing', 'mine'].map(function (k) { return { incoming: '들어온 요청 ', doing: '진행 중 ', mine: '내 요청 ' }[k] + (r.orders3[k] || []).length; }).join(' · ') })
+          : row({ icon: 'cart', color: '#ff9500', title: '주문 요청', detail: o.handle ? '처리할 것 ' + o.handle : (o.mine ? '내 요청 ' + o.mine : ''), onclick: function () { go('orders'); } }),
         row({ icon: 'won', color: '#34c759', title: '예산', onclick: function () { go('budget'); } })]),
         sectionHeader('최근 공지'),
         (n.latest || []).length ? list(n.latest.map(noticeRow)) : el('p.empty-note', '공지가 없어요.')];
@@ -1826,22 +1915,41 @@
     }
   }
 
-  var orderView = { filter: 'all' };
+  var orderView = { filter: '' };
+  var homeLane = { pick: '' };
   var STATE_KIND = { '요청': 'info', '주문함': 'warning', '입고됨': 'success', '취소': 'neutral' };
   function ordersScreen(filter) {
     if (filter) orderView.filter = filter;
-    var top = [navbar('주문 요청', backButton('lab'), iconButton('plus', '새 주문 요청', function () { orderSheet(null, state.orderMeta); })),
-      chips([['all', '전체'], ['handle', '내가 처리'], ['mine', '내 요청']], orderView.filter, function (v) { orderView.filter = v; ordersScreen(); })];
+    if (filter === 'lanes') orderView.filter = '';
+    var top = [navbar('주문 요청', backButton('lab'), iconButton('plus', '새 주문 요청', function () { orderSheet(null, state.orderMeta); }))];
     load(top, function () { return cached('order.list'); }, function (r) {
       state.orderMeta = r;
-      var list0 = r.orders.filter(function (o) { return orderView.filter === 'all' || (orderView.filter === 'handle' ? o.mineHandle : o.mineRequest); });
+      var out = [];
+      var hasLanes = r.orders.some(function (o) { return o.lane !== undefined; });
+      if (hasLanes) {
+        // my three groups first: tap a tile for only that group (again = all three); 'all' = the whole lab list
+        var g = lanesFromOrders(r.orders);
+        out.push(el('div.trio-wrap', laneTiles(g, orderView.filter, function (k) { orderView.filter = k; ordersScreen(); })));
+        if (orderView.filter !== 'all') {
+          var shown = LANES.filter(function (x) { return !orderView.filter || x.key === orderView.filter; });
+          shown.sort(function (a, b) { return ['incoming', 'doing', 'mine'].indexOf(a.key) - ['incoming', 'doing', 'mine'].indexOf(b.key); });
+          shown.forEach(function (l) {
+            var rows = g[l.key].open;
+            out.push(sectionHeader(l.name, rows.length + '건' + (g[l.key].arrived ? ' · 입고 ' + g[l.key].arrived : '')));
+            out.push(rows.length ? list(rows.map(function (o) { return laneRow(o, l.key); })) : el('p.empty-note.sm', l.empty));
+          });
+          out.push(list([row({ title: '연구실 전체 주문 요청', accent: true, onclick: function () { orderView.filter = 'all'; ordersScreen(); } })]));
+          out.push(footnote('최근 7일 안에 입고된 주문은 위 숫자 아래 점 막대에 흐린 점으로만 남아요.'));
+          return out;
+        }
+      }
+      var list0 = r.orders;
       var wait = list0.filter(function (o) { return o.state === '요청'; }), doing = list0.filter(function (o) { return o.state === '주문함'; }),
         done = list0.filter(function (o) { return o.state === '입고됨' || o.state === '취소'; }).slice(0, 30);
       function orow(o) {
         return row({ title: o.item, sub: [o.company, o.catalog, o.qty ? o.qty + '개' : '', '요청 ' + o.requester, o.date.slice(5, 10).replace('-', '/')].filter(Boolean).join(' · '),
           trail: status(STATE_KIND[o.state], o.state), onclick: function () { go('order/' + o.id); } });
       }
-      var out = [];
       if (wait.length) out.push(sectionHeader('처리 대기 ' + wait.length), list(wait.map(orow)));
       if (doing.length) out.push(sectionHeader('주문함 ' + doing.length), list(doing.map(orow)));
       if (done.length) out.push(sectionHeader('끝남 (최근)'), list(done.map(orow)));
@@ -1937,7 +2045,12 @@
       out.push(sectionHeader('최근 내역', textButton('전체 보기', function () { go('ledger'); })), list(b.ledger.map(entry)));
       if (b.round) {
         var paid = b.round.lines.filter(function (l) { return l.state === '납부 완료' || l.state === '없음'; }).length;
+        var unpaid = b.round.lines.filter(function (l) { return !(l.state === '납부 완료' || l.state === '없음'); });
         out.push(sectionHeader('이번 회차 납부 ' + paid + '/' + b.round.lines.length),
+          el('div.hig-card.pay-sum', ring(paid, b.round.lines.length, paid + '/' + b.round.lines.length),
+            el('div.pay-sum__text', el('b', unpaid.length ? '안 낸 사람 ' + unpaid.length + '명' : '모두 냈어요'),
+              unitDots(b.round.lines.map(function (l) { return l.state === '납부 완료' || l.state === '없음' ? { state: 'success' } : l.state === '일부 납부' ? { state: 'warning' } : { empty: true }; }), '낸 사람 ' + paid + '명, 안 낸 사람 ' + unpaid.length + '명', true),
+              unpaid.length ? el('span', unpaid.map(function (l) { return l.name; }).join(' · ')) : null)),
           list(b.round.lines.map(function (l) {
             return row({ title: l.name, sub: l.carryover ? '미납 이월 ' + won(l.carryover) : '', rich: false,
               detail: el('span.hig-list__detail', status(l.state === '납부 완료' ? 'success' : l.state === '일부 납부' ? 'warning' : l.state === '없음' ? 'neutral' : 'error', l.state + (l.left && l.state !== '미납' ? ' · 남은 ' + won(l.left) : ''), true)) });
