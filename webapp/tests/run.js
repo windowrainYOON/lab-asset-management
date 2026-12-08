@@ -789,6 +789,38 @@ test('widget: things to do first (orders · requests · events · reservations �
   assert.strictEqual(typeof g.asks, 'number');                                // old widget field kept
 });
 
+test('스프린트: my goals in open, started sprints; check / undo; closed and others rejected', () => {
+  const h = fresh();
+  h.books.WRK.getSheetByName('프로젝트').data.push(['p0000003', '세포주 구축', '마일스톤', '가나다, 라마바', '2주', '2026-10-27', '', '', '', '']);
+  const sp = h.books.WRK.insertSheet('스프린트');
+  sp.data.push(['ID', '프로젝트 ID', '번호', '이름', '시작일', '마감일', '목표', '닫힘', '닫은 시각'],
+    ['s0000001', 'p0000003', '1', '설계', '2026-10-27', '2026-11-09', 'gRNA', '닫힘', '2026-11-09 18:00'],
+    ['s0000002', 'p0000003', '2', '형질주입', '2026-11-10', '2026-11-23', '선별까지', '', ''],
+    ['s0000003', 'p0000003', '3', '클론', '2026-11-24', '2026-12-07', '', '', '']);
+  const wk = h.books.WRK.getSheetByName('업무');
+  wk.data[0].push('완료한 사람', '넘김', '스프린트 ID');
+  wk.data.push(['t0000011', 'p0000003', '세포주 구축', '', '가나다', 'gRNA 설계', '완료', '', '', '', 's0000001'],
+    ['t0000012', 'p0000003', '세포주 구축', '', '가나다', '형질주입', '', '', '', '', 's0000002'],
+    ['t0000013', 'p0000003', '세포주 구축', '', '라마바', '선별', '완료', '', '', '', 's0000002'],
+    ['t0000014', 'p0000003', '세포주 구축', '', '', '사진 정리', '', '', '', '', 's0000002'],
+    ['t0000015', 'p0000003', '세포주 구축', '', '가나다', '클론 키우기', '', '', '', '', 's0000003']);
+  let w = h.as('가나다', { action: 'work.board' });
+  assert.deepStrictEqual(w.sprints.map(s => [s.id, s.total, s.done, s.daysLeft, s.goals.map(g => g.id).join()]),
+    [['s0000002', 3, 1, 12, 't0000012']]);                                    // closed and not-yet-started left out
+  assert.strictEqual(w.projects.filter(p => p.id === 'p0000003')[0].steps.length, 0);   // goals are not old steps
+  let r = h.as('가나다', { action: 'work.goal', id: 't0000012' });
+  assert.ok(r.ok && r.on, JSON.stringify(r));
+  w = h.as('가나다', { action: 'work.board' });
+  assert.deepStrictEqual([w.sprints[0].done, w.sprints[0].goals[0].done], [2, true]);
+  assert.ok(h.as('가나다', { action: 'work.goal', id: 't0000012', on: false }).ok);
+  assert.strictEqual(h.as('가나다', { action: 'work.board' }).sprints[0].done, 1);
+  assert.strictEqual(h.as('가나다', { action: 'work.goal', id: 't0000013' }).code, 'rule');   // not mine
+  assert.strictEqual(h.as('가나다', { action: 'work.goal', id: 't0000011', on: false }).code, 'rule');   // closed sprint
+  assert.strictEqual(h.as('가나다', { action: 'work.goal', id: 't0000002' }).code, 'gone');   // a 당번 turn, not a goal
+  h.setNow('2026-11-25T09:00:00+09:00');
+  w = h.as('가나다', { action: 'work.board' });
+  assert.deepStrictEqual(w.sprints.map(s => s.id + ':' + s.overdue), ['s0000002:true', 's0000003:false']);   // overdue first
+});
 test('orders in three groups: 진행 중 · 내 요청 · 들어온 요청 (+ 입고 kept 7 days)', () => {
   const h = fresh({ props: { DB_SHEET_ID: 'DBX', ALLOW_PLAIN_TAP: '1' }, now: '2026-11-12T09:00:00+09:00' });
   const id = h.as('사아자', { action: 'order.create', item: 'Anti-GFP', category: '항체' }).id;
