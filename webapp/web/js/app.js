@@ -627,7 +627,7 @@
     var n = b.notices || {};
     var unread = (n.latest || []).filter(function (x) { return !x.read; });
     if (unread.length) {
-      out.push(subHead('공지', '안 읽음 ' + n.unread));
+      out.push(subHead('공지', '안 읽음 ' + n.unread + '건'));
       out.push(list(unread.map(function (x) {
         return row({ icon: 'mega', color: '#ff375f', title: x.title, sub: x.author + ' · ' + whenText(x.date),
           trail: el('span.udot.in'), onclick: function () { go('notice/' + x.id); } });
@@ -695,7 +695,7 @@
   }
 
   // ---------- 요약 ----------
-  function subHead(text, n) { return el('div.sub-h', text, n ? el('small', n + '건') : null); }
+  function subHead(text, n) { return el('div.sub-h', text, n ? el('small', typeof n === 'number' ? n + '건' : n) : null); }
   function rangeText(from, to) {
     var a = dateOf(from), b = dateOf(to);
     return (a.getMonth() + 1) + '월 ' + a.getDate() + '일–' + (a.getMonth() === b.getMonth() ? '' : (b.getMonth() + 1) + '월 ') + b.getDate() + '일';
