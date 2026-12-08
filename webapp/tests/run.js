@@ -766,5 +766,24 @@ test('widget: things to do first (orders · requests · events · reservations �
   assert.strictEqual(typeof g.asks, 'number');                                // old widget field kept
 });
 
+test('orders in three groups: 진행 중 · 내 요청 · 들어온 요청 (+ 입고 kept 7 days)', () => {
+  const h = fresh({ props: { DB_SHEET_ID: 'DBX', ALLOW_PLAIN_TAP: '1' }, now: '2026-11-12T09:00:00+09:00' });
+  const id = h.as('사아자', { action: 'order.create', item: 'Anti-GFP', category: '항체' }).id;
+  const lane = (who) => h.as(who, { action: 'order.list' }).orders.filter(o => o.id === id)[0].lane;
+  assert.deepStrictEqual([lane('라마바'), lane('사아자'), lane('가나다')], ['incoming', 'mine', '']);
+  let w = h.as('라마바', { action: 'widget' });
+  assert.deepStrictEqual(w.orders3.counts, { doing: 0, mine: 0, incoming: 1 });
+  assert.deepStrictEqual(w.orders3.incoming.map(o => o.item + ':' + o.who), ['Anti-GFP:사아자']);
+  assert.ok(h.as('라마바', { action: 'order.status', id, state: '주문함' }).ok);
+  assert.deepStrictEqual([lane('라마바'), lane('사아자')], ['doing', 'mine']);
+  assert.deepStrictEqual(h.as('사아자', { action: 'widget' }).orders3.counts, { doing: 0, mine: 1, incoming: 0 });
+  assert.ok(h.as('라마바', { action: 'order.status', id, state: '입고됨' }).ok);
+  assert.deepStrictEqual([lane('라마바'), lane('사아자')], ['doing', 'mine']);   // arrived: kept, shown faded
+  const home = h.as('라마바', { action: 'home', live: true });
+  assert.deepStrictEqual([home.orders3.doing.length, home.orders3.arrived.doing], [0, 1]);
+  h.setNow('2026-11-20T09:00:00+09:00');
+  assert.deepStrictEqual([lane('라마바'), lane('사아자')], ['', '']);           // gone after 7 days
+});
+
 console.log(`\n${count - failures}/${count} passed`);
 process.exit(failures ? 1 : 0);
