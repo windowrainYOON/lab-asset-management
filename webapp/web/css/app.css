@@ -424,3 +424,9 @@ main.view > * { transition: opacity .2s; }
 .rq-sheet .cb { padding: 12px 16px; }
 .rq-sheet .err:empty { display: none; }
 .duty { padding-block: 6px; }
+/* 스프린트 (업무 탭): progress over all goals, then my goals */
+.sprint-head .hig-list__text { gap: 6px; }
+.sprint-bar { display: block; height: 6px; border-radius: 3px; background: var(--fill-tertiary); overflow: hidden; }
+.sprint-bar i { display: block; height: 100%; border-radius: 3px; background: var(--green); transition: width .2s; }
+@media (prefers-reduced-motion: reduce) { .sprint-bar i { transition: none; } }
+.sprint-head b { color: var(--label); font-weight: 600; }
