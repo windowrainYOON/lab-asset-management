@@ -46,6 +46,7 @@ body { background: var(--grouped-background); color: var(--label); font-family: 
 .pick-kind .hig-segmented__item[disabled] { opacity: .6; }
 .big { min-height: 50px; width: 100%; font-size: 17px; }
 .seg-wrap { margin: 4px 16px; }
+.hig-segmented.is-busy { opacity: .6; pointer-events: none; transition: opacity .15s; }
 .month-row { display: flex; align-items: center; justify-content: space-between; margin: 4px 8px; }
 .month { font: 600 17px/22px var(--font-sans); text-align: center; }
 .tw { margin: 4px 16px 0; overflow-x: auto; }

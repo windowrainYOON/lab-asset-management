@@ -488,7 +488,8 @@
 .hig-button--sm::after, .hig-chip::after, .hig-stepper__btn::after {
   content: ""; position: absolute; inset: var(--hig-hit-outset);   /* mobile: grows the hit area to 44; desktop: 0 */
 }
-.hig-segmented__item::after { content: ""; position: absolute; inset: calc(var(--hig-hit-outset) - 2px); }
+/* taller hit area only: growing it sideways let each segment cover the edge of the one before it */
+.hig-segmented__item::after { content: ""; position: absolute; inset: calc(var(--hig-hit-outset) - 2px) 0; }
 .hig-btn-group { display: inline-flex; gap: 1px; border-radius: var(--hig-r-ctl); background: var(--separator); overflow: hidden; }
 .hig-btn-group > .hig-button { border-radius: 0; border: 0; }
 
