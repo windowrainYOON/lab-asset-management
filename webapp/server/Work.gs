@@ -10,6 +10,11 @@
  * ('완료한 사람' = "이름 YYYY-MM-DD, …"); the turn is 완료 when everyone on it checked.
  * 이어받기 (필요할 때 only): the people of the box right after the open turn take it early; the open
  * turn ends today with 넘김 = who took it. The web app never edits the order or the 방식.
+ *
+ * 스프린트 (2026-12-08): a 마일스톤 업무 is split into sprints, like GitHub milestones. Tab 스프린트
+ * (ID 프로젝트 ID 번호 이름 시작일 마감일 목표 닫힘 닫은 시각); each 업무 row with a 스프린트 ID is one 목표
+ * (a checkable goal, 담당자 optional). A sprint never closes by itself: past its 마감일 it stays open
+ * (overdue) until someone closes it in the desktop app. The web app only checks my own goals.
  */
 
 function workKind_(text) {
@@ -97,10 +102,18 @@ function workData_() {
         id: r.ID, projectId: r['프로젝트 ID'], project: r['프로젝트'], date: parseYmd_(r['날짜']) || '',
         people: splitNames_(String(r['담당자'] || '').replace(/\n/g, ',')), title: r['업무'] || '',
         done: truthy_(r['완료']) || /^(✔|완료)$/.test(r['완료'] || ''), doneAt: r['완료 시각'] || '',
-        checks: parseChecks_(r['완료한 사람']), handed: r['넘김'] || ''
+        checks: parseChecks_(r['완료한 사람']), handed: r['넘김'] || '', sprintId: r['스프린트 ID'] || ''
       };
     }).sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : a.id < b.id ? -1 : 1; });
-    return { projects: projects, tasks: tasks };
+    var sprints = [];
+    if (book.getSheetByName('스프린트')) {
+      sprints = table_(book, '스프린트').rows.filter(function (r) { return r.ID; }).map(function (r) {
+        return { id: r.ID, projectId: r['프로젝트 ID'], no: parseInt(r['번호'], 10) || 0, name: r['이름'] || '',
+                 start: parseYmd_(r['시작일']) || '', due: parseYmd_(r['마감일']) || '', goal: r['목표'] || '',
+                 closed: truthy_(r['닫힘']) || /^(✔|닫힘)$/.test(r['닫힘'] || '') };
+      }).sort(function (a, b) { return a.start < b.start ? -1 : a.start > b.start ? 1 : a.no - b.no; });
+    }
+    return { projects: projects, tasks: tasks, sprints: sprints };
   });
 }
 
@@ -152,6 +165,46 @@ function myDuties_(member, today) {
   });
   return out.sort(function (a, b) {
     return (a.state === 'turn' ? 0 : 1) - (b.state === 'turn' ? 0 : 1) || (a.from < b.from ? -1 : a.from > b.from ? 1 : 0);
+  });
+}
+
+/** 이번 스프린트 내 목표: for each open sprint that has started (overdue ones too), my goals in it
+ * (done ones stay so the check can be undone) with the sprint's progress over all its goals. */
+function mySprints_(member, today) {
+  today = today || today_();
+  var d = workData_(), out = [];
+  var names = {};
+  d.projects.forEach(function (p) { names[p.id] = p.name; });
+  (d.sprints || []).filter(function (s) { return !s.closed && (!s.start || s.start <= today); }).forEach(function (s) {
+    var goals = d.tasks.filter(function (t) { return t.sprintId === s.id; });
+    var mine = goals.filter(function (t) { return includesName_(t.people, member.name); });
+    if (!mine.length) return;
+    var done = goals.filter(function (t) { return t.done; }).length;
+    var left = s.due ? Math.round((dateOf_(s.due) - dateOf_(today)) / 86400000) : null;
+    out.push({ id: s.id, projectId: s.projectId, project: names[s.projectId] || '', no: s.no, name: s.name, goal: s.goal,
+               start: s.start, due: s.due, daysLeft: left, overdue: left !== null && left < 0,
+               total: goals.length, done: done, open: goals.length - done,
+               goals: mine.map(function (t) { return { id: t.id, title: t.title, done: t.done, doneAt: String(t.doneAt || '').slice(0, 10) }; }) });
+  });
+  return out.sort(function (a, b) { return (b.overdue - a.overdue) || (a.due < b.due ? -1 : a.due > b.due ? 1 : 0); });
+}
+
+/** action work.goal: {id, on} — check (or uncheck) one of my sprint goals. */
+function workGoal_(body, member, device) {
+  var d = workData_();
+  var t = d.tasks.filter(function (x) { return x.id === body.id; })[0];
+  if (!t || !t.sprintId) throw fail_('그 사이에 지워진 목표예요. 새로 고쳐 주세요.', 'gone');
+  var s = (d.sprints || []).filter(function (x) { return x.id === t.sprintId; })[0];
+  if (s && s.closed) throw fail_('닫힌 스프린트의 목표는 바꿀 수 없어요.', 'rule');
+  if (!includesName_(t.people, member.name)) throw fail_('나에게 맡겨진 목표만 체크할 수 있어요.', 'rule');
+  var on = body.on !== false;
+  return withLock_(function () {
+    var tb = workTable_();
+    if (!tb.byId(t.id)) throw fail_('그 사이에 지워진 목표예요.', 'gone');
+    var ch = tb.update(t.id, { '완료': on ? '완료' : '', '완료 시각': on ? stamp_() : '', '완료한 사람': on ? member.name + ' ' + today_() : '' });
+    audit_(member.name, device, on ? '목표 완료' : '목표 완료 취소', '업무', t.id, ch.before, ch.after);
+    flushRole_('work');
+    return { id: t.id, on: on, day: on ? today_() : '' };
   });
 }
 
@@ -236,7 +289,7 @@ function workBoard_(body, member) {
     var open = (byProject[p.id] || []).filter(function (t) { return !t.done; });
     var card = { id: p.id, name: p.name, kind: p.kind, freq: p.freq, duty: p.duty,
                  current: open[0] || null, next: open[1] || null, remaining: open.length };
-    if (p.kind === 'milestone') card.steps = open.slice(0, 6);
+    if (p.kind === 'milestone') card.steps = open.filter(function (t) { return !t.sprintId; }).slice(0, 6);
     card.mineNow = !!(card.current && includesName_(card.current.people, member.name));
     return card;
   });
@@ -246,7 +299,8 @@ function workBoard_(body, member) {
   var overdue = d.tasks.filter(function (t) {
     return !t.done && t.date && t.date < today && includesName_(t.people, member.name);
   });
-  return { today: today, projects: cards, owners: owners, mine: mine, overdue: overdue, duties: myDuties_(member, today) };
+  return { today: today, projects: cards, owners: owners, mine: mine, overdue: overdue, duties: myDuties_(member, today),
+           sprints: mySprints_(member, today) };
 }
 
 /** Tasks in a date range (for 일정). Owner duties have no dated tasks. */

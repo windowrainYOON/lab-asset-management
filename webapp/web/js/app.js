@@ -1525,6 +1525,48 @@
     document.body.appendChild(box);
     setTimeout(function () { (d.workId ? ta : pick.input).focus(); }, 50);
   }
+  /** 'D-13' · '마감 1일 지남' · '오늘 마감' for a sprint header. */
+  function sprintDue(sp) {
+    if (sp.daysLeft === null || sp.daysLeft === undefined) return null;
+    if (sp.daysLeft < 0) return '마감 ' + (-sp.daysLeft) + '일 지남';
+    return sp.daysLeft === 0 ? '오늘 마감' : 'D-' + sp.daysLeft;
+  }
+  /** One sprint: progress over all its goals, then my goals with a check (tap again to undo). */
+  function sprintGroup(sp) {
+    var done = sp.done, total = sp.total;
+    var bar = el('i', { style: 'width:' + (total ? Math.round(done * 100 / total) : 0) + '%' });
+    var pct = el('b');
+    var nums = el('span');
+    function paint() {
+      var p = total ? Math.round(done * 100 / total) : 0;
+      bar.style.width = p + '%';
+      pct.textContent = p + '%';
+      nums.textContent = ' 완료 · 열림 ' + (total - done) + ' · ' + (sp.name || '') + (sp.due ? ' · ' + md(sp.due) + ' 마감' : '');
+    }
+    paint();
+    var head = el('li.hig-list__row.sprint-head', el('span.hig-list__text',
+      el('span.sprint-bar', bar), el('span.hig-list__subtitle', pct, nums)));
+    var rows = sp.goals.map(function (g) {
+      var box = el('input.hig-check', { type: 'checkbox', checked: g.done ? true : null, 'aria-label': g.title + ' 완료' });
+      var li = el('li.hig-list__row.duty' + (g.done ? '.done' : ''), el('label.duty-hit', box),
+        el('span.hig-list__text', el('span.hig-list__title', g.title)));
+      box.addEventListener('change', function () {
+        var on = box.checked;
+        box.disabled = true;
+        li.classList.toggle('done', on);
+        done += on ? 1 : -1; paint();
+        write('work.goal', { id: g.id, on: on }).then(function () {
+          box.disabled = false;
+          toast(on ? '목표를 완료했어요' : '완료를 취소했어요');
+          refresh('quiet');
+        }, function (e) {
+          box.disabled = false; box.checked = !on; li.classList.toggle('done', !on); done += on ? -1 : 1; paint(); failed(e);
+        });
+      });
+      return li;
+    });
+    return list([head].concat(rows));
+  }
   function workScreen() {
     var works = [];
     var reqBtn = el('button.hig-button.hig-button--prominent.hig-button--sm.rq-open', { type: 'button', onclick: function () { requestSheet(works); } }, '요청하기');
@@ -1536,9 +1578,13 @@
       var fromMe = (q.fromMe || []).slice(0, 5);
       var mine = myWorkList(duties, toMe, [], 'work');
       var out = [sectionHeader('내 일', mine.left ? mine.left + '개 남음' : null), mine.node];
+      arr(w.sprints).forEach(function (sp) {
+        out.push(sectionHeader('스프린트 · ' + (sp.project ? sp.project + ' ' : '') + sp.no, sprintDue(sp)));
+        out.push(sprintGroup(sp));
+      });
       out.push(sectionHeader('내가 보낸 요청'));
       out.push(fromMe.length ? el('ul.rq-list', fromMe.map(askRow)) : el('p.empty-note.sm', '보낸 요청이 없어요.'));
-      out.push(footnote('당번 순서와 주기는 데스크톱 앱 업무 탭에서 바꿔요.'));
+      out.push(footnote('당번 순서와 주기, 스프린트와 목표는 데스크톱 앱 업무 탭에서 바꿔요.'));
       return out;
     });
   }
