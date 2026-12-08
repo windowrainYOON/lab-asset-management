@@ -49,6 +49,8 @@ function personalBrief_(member) {
                toVote: n.filter(function (x) { return x.vote && x.vote.waiting; }).length,
                unreadList: unread.slice(0, 5).map(function (x) { return { id: x.id, title: x.title, author: x.author, date: x.date }; }) };
     },
+    // my three order groups: 내가 주문 진행 중 · 내가 주문 요청함 · 나에게 들어온 요청
+    orders3: function () { return orderLanes_(member); },
     orders: function () {
       var o = orderList_({}, member).orders;
       return {
@@ -171,6 +173,14 @@ function briefRows_() {
     });
     return out;
   });
+}
+
+/** The widget's 주문 view: counts and the first two of each group (one line each). */
+function widgetLanes_(l) {
+  l = l && !l.error ? l : { doing: [], mine: [], incoming: [], arrived: {} };
+  var pick = function (x) { return (x || []).slice(0, 2).map(function (o) { return { item: o.item, who: o.requester, owner: o.owner, state: o.state, date: String(o.date || '').slice(0, 10), ordered: o.ordered || '' }; }); };
+  return { counts: { doing: (l.doing || []).length, mine: (l.mine || []).length, incoming: (l.incoming || []).length },
+           doing: pick(l.doing), mine: pick(l.mine), incoming: pick(l.incoming) };
 }
 
 /** Build every member's 요약 and overwrite the tab. Called by the triggers (and by hand to test). */
@@ -332,6 +342,7 @@ function widget_(body, member) {
     counts: { orders: orders.length, asks: asks.length, events: events.length, reservations: reservations.length,
               notices: Number(nt.unread) || notices.length },
     orders: orders.slice(0, 5), requests: asks.slice(0, 5), events: events.slice(0, 5),
+    orders3: widgetLanes_(h.orders3),
     reservations: reservations.slice(0, 5), notices: notices.slice(0, 5),
     // older widget scripts
     items: items, duties: duties, asks: asks.length + orders.length, unread: Number(nt.unread) || 0

@@ -430,3 +430,48 @@ main.view > * { transition: opacity .2s; }
 .sprint-bar i { display: block; height: 100%; border-radius: 3px; background: var(--green); transition: width .2s; }
 @media (prefers-reduced-motion: reduce) { .sprint-bar i { transition: none; } }
 .sprint-head b { color: var(--label); font-weight: 600; }
+
+/* ---------- new components (draft 2026-12-08): copy into hig.css once the design system has them ---------- */
+/* UnitDots: one dot per thing; new = outer ring, faded = done lately, empty = not yet (e.g. 랩비 안 냄) */
+.hig-units { display: flex; flex-wrap: wrap; gap: 3px; align-items: center; min-height: 10px; }
+.hig-units__dot { width: 7px; height: 7px; border-radius: 50%; display: block; background: var(--green); }
+.hig-units--lg .hig-units__dot { width: 10px; height: 10px; }
+.hig-units__dot.is-info { background: var(--blue); }
+.hig-units__dot.is-warning { background: var(--orange); }
+.hig-units__dot.is-success { background: var(--green); }
+.hig-units__dot.is-faded { opacity: .35; }
+.hig-units__dot.is-empty { background: transparent; box-shadow: inset 0 0 0 1.5px var(--label-tertiary); }
+.hig-units__dot.is-new { box-shadow: 0 0 0 1.5px var(--grouped-background-secondary), 0 0 0 3px currentColor; color: var(--blue); }
+/* StageTrack: 요청 → 주문함 → 입고, filled up to now in the state's colour */
+.hig-stage { display: inline-flex; align-items: center; flex: none; --_c: var(--gray); }
+.hig-stage--info { --_c: var(--blue); } .hig-stage--warning { --_c: var(--orange); } .hig-stage--success { --_c: var(--green); }
+.hig-stage i { width: 7px; height: 7px; border-radius: 50%; display: block; box-shadow: inset 0 0 0 1.5px var(--label-tertiary); }
+.hig-stage b { width: 9px; height: 1.5px; display: block; background: var(--label-tertiary); }
+.hig-stage i.on { background: var(--_c); box-shadow: none; } .hig-stage b.on { background: var(--_c); }
+/* Ring (Gauge, circular capacity) */
+.hig-ring { position: relative; width: 52px; height: 52px; flex: none; display: inline-block; }
+.hig-ring svg { width: 100%; height: 100%; transform: rotate(-90deg); display: block; }
+.hig-ring__track { fill: none; stroke: var(--fill-tertiary); stroke-width: 5; }
+.hig-ring__fill { fill: none; stroke: var(--accent); stroke-width: 5; stroke-linecap: round; }
+.hig-ring.is-warning .hig-ring__fill { stroke: var(--orange); }
+.hig-ring__value { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font: 700 13px/1 var(--font-sans); font-variant-numeric: tabular-nums; }
+/* LaneBoard, tabs variant (Mobile): three number tiles that pick a group */
+.trio-wrap { margin: 8px 0 0; }
+.hig-trio--tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 0 16px 12px; }
+.hig-trio__tile { all: unset; box-sizing: border-box; cursor: pointer; background: var(--grouped-background-secondary); border-radius: 16px; padding: 10px 12px 12px;
+  display: flex; flex-direction: column; gap: 6px; box-shadow: inset 0 0 0 1.5px transparent; -webkit-tap-highlight-color: transparent; }
+.hig-trio__tile[aria-selected=true] { box-shadow: inset 0 0 0 1.5px var(--accent); }
+.hig-trio__tile:active { opacity: .6; }
+.hig-trio__tile:focus-visible { outline: 2px solid var(--primary-focus); outline-offset: 2px; }
+.hig-trio__label { display: flex; align-items: center; gap: 4px; font: 400 12px/16px var(--font-sans); color: var(--label-secondary); white-space: nowrap; }
+.hig-trio__label .hig-icon { width: 14px; height: 14px; }
+.hig-trio__count { font: 700 28px/30px var(--font-sans); font-variant-numeric: tabular-nums; }
+.hig-trio__count.is-zero { color: var(--label-tertiary); }
+.lane-dot { width: 30px; display: flex; justify-content: center; flex: none; }
+.lane-dot::before { content: ''; width: 10px; height: 10px; border-radius: 50%; background: var(--gray); }
+.lane-dot.is-info::before { background: var(--blue); } .lane-dot.is-warning::before { background: var(--orange); } .lane-dot.is-success::before { background: var(--green); }
+.lane-end { display: flex; flex-direction: column; align-items: flex-end; gap: 5px; font: 400 12px/14px var(--font-sans); color: var(--label-secondary); white-space: nowrap; flex: none; }
+.lane-end.is-late span { color: var(--red); font-weight: 600; }
+.pay-sum { display: flex; gap: 14px; align-items: center; margin: 0 16px 12px; padding: 14px 16px; }
+.pay-sum__text { display: flex; flex-direction: column; gap: 6px; font: 400 13px/17px var(--font-sans); color: var(--label-secondary); min-width: 0; }
+.pay-sum__text b { font: 600 15px/20px var(--font-sans); color: var(--label); }
