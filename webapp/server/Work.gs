@@ -110,8 +110,8 @@ function checkedBy_(t, name) {
   return hit;
 }
 
-/** 이번 주 당번 for one person: my turns that touch this week (and older ones I have not checked),
- * and 필요할 때 duties I hold now or am next for. Newest shape for 요약 and the 업무 tab; the old
+/** 내 일 (당번 part) for one person: my turns that touch this week, and 필요할 때 duties I hold now or
+ * am next for. Past turns that were never checked are left out (2026-12-08: only work that is mine now). Newest shape for 요약 and the 업무 tab; the old
  * fields (title, project, date, overdue) stay for widgets set up before. */
 function myDuties_(member, today) {
   today = today || today_();
@@ -141,18 +141,17 @@ function myDuties_(member, today) {
       if (!span) return;
       var who = checkedBy_(t, member.name);
       var done = t.done || !!who;
-      var overdue = !done && span[1] < from;
-      if (!overdue && (span[1] < from || span[0] > last)) return;
+      if (span[1] < from || span[0] > last) return;   // past weeks (checked or not) and later weeks stay out
       if (done && span[0] < from) return;   // finished last week's turn that runs into this week
       var later = mine.slice(i + 1).filter(function (x) { return x.date > t.date; })[0];
       out.push({ id: t.id, projectId: p.id, project: p.name, title: p.duty, unit: p.unit, date: t.date,
                  from: span[0], to: span[1], done: done, doneDay: who ? t.checks[who] : (t.done ? String(t.doneAt).slice(0, 10) : ''),
-                 overdue: overdue, people: t.people, state: 'turn',
+                 overdue: false, people: t.people, state: 'turn',
                  next: later ? { from: later.date, to: turnSpan_(p, later, today)[1] } : null });
     });
   });
   return out.sort(function (a, b) {
-    return (b.overdue - a.overdue) || (a.state === 'turn' ? 0 : 1) - (b.state === 'turn' ? 0 : 1) || (a.from < b.from ? -1 : a.from > b.from ? 1 : 0);
+    return (a.state === 'turn' ? 0 : 1) - (b.state === 'turn' ? 0 : 1) || (a.from < b.from ? -1 : a.from > b.from ? 1 : 0);
   });
 }
 
