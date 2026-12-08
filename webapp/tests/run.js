@@ -496,6 +496,30 @@ test('work: this turn / next turn, my next tasks', () => {
   assert.ok(w.projects[0].mineNow);
   assert.deepStrictEqual(w.mine.map(t => t.id), ['t0000002']);
 });
+test('work: onboarding steps from the 온보딩 tab, hidden by 온보딩 보이기, counted on my duties', () => {
+  const withGuides = hide => {
+    const b = books();
+    b.WRK['프로젝트'][0].push('온보딩 보이기');
+    b.WRK['프로젝트'][1].push(hide ? '끔' : '');
+    b.WRK['프로젝트'].push(['p0000002', '냉장고', '담당', '라마바', '', '', '', '', '', '', '']);
+    b.WRK['온보딩'] = [['업무 ID', '순서', '제목', '내용', '체크박스'],
+      ['p0000001', '2', '벤치 소독', '70% 에탄올로 닦아요.', '벤치 닦았어요\n피펫 거치대 닦았어요\n\n1분 말렸어요'],
+      ['p0000001', '1', '장갑 끼기', '', '장갑 꼈어요'],
+      ['p0000001', '3', '', '제목 없는 단계는 빠져요', ''],
+      ['p0000002', '1', '라벨 확인', '이름 없는 시약을 골라요.', '']];
+    return fresh({ books: b });
+  };
+  let w = withGuides(false).as('가나다', { action: 'work.board' });
+  assert.deepStrictEqual(w.onboardings.map(x => x.id + ':' + x.kind + ':' + x.mine), ['p0000001:rotation:true', 'p0000002:owner:false']);
+  const g = w.onboardings[0];
+  assert.deepStrictEqual(g.steps.map(s => s.title), ['장갑 끼기', '벤치 소독']);
+  assert.deepStrictEqual(g.steps[1].checks, ['벤치 닦았어요', '피펫 거치대 닦았어요', '1분 말렸어요']);
+  assert.ok(w.duties.length && w.duties.every(t => t.onboarding === 2));
+  w = withGuides(true).as('가나다', { action: 'work.board' });
+  assert.deepStrictEqual(w.onboardings.map(x => x.id), ['p0000002']);
+  assert.ok(w.duties.every(t => t.onboarding === 0));
+  assert.deepStrictEqual(fresh().as('가나다', { action: 'work.board' }).onboardings, []);   // no tab at all
+});
 test('schedule: calendar + bookings + work, mine flags', () => {
   const h = fresh();
   const s = h.as('가나다', { action: 'schedule.range', from: '2026-11-12', to: '2026-11-13' });
