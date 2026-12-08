@@ -289,10 +289,19 @@
       return el('button.hig-chip.hig-chip--choice', { 'aria-pressed': o[0] === value ? 'true' : 'false', onclick: function () { onpick(o[0]); } }, o[1]);
     }));
   }
+  /** wrap.mark(value, busy) moves the selection without a redraw; busy dims the control while a save runs. */
   function segmented(options, value, onpick) {
-    return el('div.seg-wrap', el('div.hig-segmented.hig-segmented--full', { role: 'radiogroup' }, options.map(function (o) {
-      return el('button.hig-segmented__item', { role: 'radio', 'aria-checked': o[0] === value ? 'true' : 'false', onclick: function () { onpick(o[0]); } }, o[1]);
-    })));
+    var items = options.map(function (o) {
+      return el('button.hig-segmented__item', { type: 'button', role: 'radio', 'aria-checked': o[0] === value ? 'true' : 'false', onclick: function () { onpick(o[0]); } }, o[1]);
+    });
+    var group = el('div.hig-segmented.hig-segmented--full', { role: 'radiogroup' }, items);
+    var wrap = el('div.seg-wrap', group);
+    wrap.mark = function (v, busy) {
+      items.forEach(function (b, i) { b.setAttribute('aria-checked', options[i][0] === v ? 'true' : 'false'); });
+      group.classList.toggle('is-busy', !!busy);
+      group.setAttribute('aria-busy', busy ? 'true' : 'false');
+    };
+    return wrap;
   }
   function formRow(label, control, hint) {
     return el('div.hig-form-row', el('label.hig-form-row__label', label), el('div.hig-form-row__control', control),
@@ -1736,8 +1745,20 @@
       var o = r.orders.filter(function (x) { return x.id === id; })[0];
       if (!o) return el('p.empty-note', '지워진 요청이에요.');
       top.querySelector('.hig-navbar__trailing').appendChild(textButton('수정', function () { orderSheet(o, r); }));
+      var seg = null, busy = false;
+      /** The tapped state shows at once (the server takes a few seconds); on failure it goes back. */
       function setState(s) {
-        write('order.status', { id: o.id, state: s }).then(function (x) { toast(s + (x.mailed ? ' · 요청자에게 메일 보냄' : '')); route_(); }, failed);
+        if (busy) return;
+        busy = true;
+        var was = o.state;
+        if (seg) seg.mark(s, true);
+        write('order.status', { id: o.id, state: s }).then(function (x) {
+          // keep the answer in the saved list, so the screen redraws at once without asking the server again
+          var k = ckey('order.list'), d = saved[k] ? saved[k].d : r;
+          if (d && d.orders) d.orders.forEach(function (y) { if (y.id === o.id) Object.assign(y, x.order || { state: s }); });
+          if (d) putSaved(k, d);
+          toast(s + (x.mailed ? ' · 요청자에게 메일 보냄' : '')); route_();
+        }, function (e) { busy = false; if (seg) seg.mark(was, false); failed(e); });
       }
       return [el('div.notice', status(STATE_KIND[o.state], o.state), el('h2.nt', o.item), el('div.nm', '요청 ' + o.requester + ' · ' + o.date + (o.owner ? ' · 담당 ' + o.owner : ''))),
         list([row({ title: '제조사 · Cat#', detail: [o.company, o.catalog].filter(Boolean).join(' · ') || '–' }),
@@ -1750,7 +1771,7 @@
           o.received ? row({ title: '입고일', detail: o.received }) : null,
           row({ title: '상태 알림', detail: o.notify ? '켬' : '끔' })]),
         sectionHeader('상태'),
-        segmented([['요청', '요청'], ['주문함', '주문함'], ['입고됨', '입고됨']], o.state, function (s) { if (s !== o.state) setState(s); }),
+        seg = segmented([['요청', '요청'], ['주문함', '주문함'], ['입고됨', '입고됨']], o.state, function (s) { if (s !== o.state) setState(s); }),
         footnote('주문함을 고르면 주문일, 입고됨을 고르면 입고일이 오늘로 채워지고, 알림이 켜져 있으면 요청자에게 메일이 가요.'),
         o.state !== '취소' ? el('div.cancel-row', el('button.hig-delete.hig-delete--label', { onclick: function () {
           ask('요청을 취소할까요?', o.item + ' · 행은 남고 상태만 취소로 바뀌어요.', '요청 취소', true).then(function (yes) { if (yes) setState('취소'); });
