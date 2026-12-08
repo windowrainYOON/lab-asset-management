@@ -94,7 +94,8 @@ function workData_() {
       return {
         id: r.ID, name: r['이름'], kind: workKind_(kind), memo: r['메모'] || '',
         freq: freq, duty: r['업무 이름'] || r['이름'], members: splitNames_(String(r['담당자'] || '').replace(/\n/g, ',')),
-        perTurn: Math.max(1, parseInt(r['회차 인원'], 10) || 1), unit: workUnit_(freq), step: workStep_(freq, r['간격'])
+        perTurn: Math.max(1, parseInt(r['회차 인원'], 10) || 1), unit: workUnit_(freq), step: workStep_(freq, r['간격']),
+        guideOff: /^(끔|off|false|no|0|x)$/i.test(String(r['온보딩 보이기'] || '').trim())
       };
     });
     var tasks = table_(book, '업무').rows.filter(function (r) { return r.ID; }).map(function (r) {
@@ -105,6 +106,11 @@ function workData_() {
         checks: parseChecks_(r['완료한 사람']), handed: r['넘김'] || '', sprintId: r['스프린트 ID'] || ''
       };
     }).sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : a.id < b.id ? -1 : 1; });
+    var guides = onboardingRows_(book);
+    projects.forEach(function (p) {
+      p.onboarding = p.guideOff ? [] : (guides[p.id] || []);
+      delete p.guideOff;
+    });
     var sprints = [];
     if (book.getSheetByName('스프린트')) {
       sprints = table_(book, '스프린트').rows.filter(function (r) { return r.ID; }).map(function (r) {
@@ -115,6 +121,25 @@ function workData_() {
     }
     return { projects: projects, tasks: tasks, sprints: sprints };
   });
+}
+
+/** '온보딩' tab (written by the desktop app, read-only here): 업무 ID · 순서 · 제목 · 내용 · 체크박스
+ * (one checkbox per line). Missing tab = no onboarding anywhere. → {projectId: [{title, body, checks}]} */
+function onboardingRows_(book) {
+  var sh = book.getSheetByName('온보딩');
+  if (!sh) return {};
+  var out = {};
+  new SheetTable_(sh).rows.forEach(function (r) {
+    var id = r['업무 ID'], title = String(r['제목'] || '').trim();
+    if (!id || !title) return;
+    var checks = String(r['체크박스'] || '').split(/\r?\n/).map(function (c) { return c.trim(); }).filter(String);
+    (out[id] = out[id] || []).push({ order: parseFloat(r['순서']) || 0, title: title, body: String(r['내용'] || ''), checks: checks });
+  });
+  Object.keys(out).forEach(function (id) {
+    out[id].sort(function (x, y) { return x.order - y.order; });
+    out[id].forEach(function (s) { delete s.order; });
+  });
+  return out;
 }
 
 function checkedBy_(t, name) {
@@ -299,8 +324,15 @@ function workBoard_(body, member) {
   var overdue = d.tasks.filter(function (t) {
     return !t.done && t.date && t.date < today && includesName_(t.people, member.name);
   });
-  return { today: today, projects: cards, owners: owners, mine: mine, overdue: overdue, duties: myDuties_(member, today),
-           sprints: mySprints_(member, today) };
+  var guides = d.projects.filter(function (p) { return p.onboarding.length; }).map(function (p) {
+    return { id: p.id, name: p.name, kind: p.kind, people: p.members, mine: includesName_(p.members, member.name), steps: p.onboarding };
+  });
+  var duties = myDuties_(member, today);
+  var count = {};
+  guides.forEach(function (g) { count[g.id] = g.steps.length; });
+  duties.forEach(function (t) { t.onboarding = count[t.projectId] || 0; });
+  return { today: today, projects: cards, owners: owners, mine: mine, overdue: overdue, duties: duties,
+           sprints: mySprints_(member, today), onboardings: guides };
 }
 
 /** Tasks in a date range (for 일정). Owner duties have no dated tasks. */
