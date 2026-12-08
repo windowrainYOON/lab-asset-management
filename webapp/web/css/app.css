@@ -431,6 +431,19 @@ main.view > * { transition: opacity .2s; }
 @media (prefers-reduced-motion: reduce) { .sprint-bar i { transition: none; } }
 .sprint-head b { color: var(--label); font-weight: 600; }
 
+/* ---- 내 일 (WeekDuty, 2026-12-08): one list of everything handed to me.
+   Row = date tile (언제) · title / 언제까지 · 누구랑 · check (했는지). Done rows dim and sink to the bottom. ---- */
+.wd-row { min-height: var(--hig-row-rich); padding-block: 8px; gap: 12px; }
+.wd-tile { flex: none; width: 40px; height: 44px; border-radius: 10px; background: var(--fill-tertiary);
+  display: flex; flex-direction: column; align-items: center; justify-content: center; line-height: 1; }
+.wd-tile i { font: 400 12px/14px var(--font-sans); font-style: normal; color: var(--label-secondary); }
+.wd-tile b { font: 600 18px/22px var(--font-sans); font-variant-numeric: tabular-nums; color: var(--label); }
+.wd-tile.word b { font-size: 13px; line-height: 18px; }
+.wd-tile.now b, .wd-tile.now i { color: var(--accent); }
+.wd-row.done .wd-tile b, .wd-row.done .hig-list__title { color: var(--label-secondary); }
+.wd-row .duty-hit { margin: 0 0 0 4px; }
+.wd-row .duty-btn { margin-left: 0; }
+
 /* ---------- new components (draft 2026-12-08): copy into hig.css once the design system has them ---------- */
 /* UnitDots: one dot per thing; new = outer ring, faded = done lately, empty = not yet (e.g. 랩비 안 냄) */
 .hig-units { display: flex; flex-wrap: wrap; gap: 3px; align-items: center; min-height: 10px; }
