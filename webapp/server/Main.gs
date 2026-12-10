@@ -13,7 +13,8 @@ function actions_() {
   // need a member
   'home': { fn: home_ },
   'batch': { fn: batch_ },
-  'tap': { fn: tap_ },
+  'tap': { fn: tapWithBrief_ },
+  'widget': { fn: widget_ },
   'tap.switch': { fn: tapSwitch_ },
   'attendance.month': { fn: attendanceMonth_ },
   'schedule.range': { fn: scheduleRange_ },
@@ -23,6 +24,9 @@ function actions_() {
   'reservation.update': { fn: reservationUpdate_ },
   'reservation.cancel': { fn: reservationCancel_ },
   'work.board': { fn: workBoard_ },
+  'work.check': { fn: workCheck_ },
+  'work.takeover': { fn: workTakeOver_ },
+  'work.goal': { fn: workGoal_ },
   'request.list': { fn: requestList_ },
   'request.create': { fn: requestCreate_ },
   'request.ack': { fn: requestAck_ },
@@ -31,6 +35,7 @@ function actions_() {
   'notice.create': { fn: noticeCreate_ },
   'notice.update': { fn: noticeUpdate_ },
   'notice.delete': { fn: noticeDelete_ },
+  'notice.vote': { fn: noticeVote_ },
   'order.list': { fn: orderList_ },
   'order.create': { fn: orderCreate_ },
   'order.update': { fn: orderUpdate_ },
@@ -69,7 +74,9 @@ function handle_(body) {
       member = checkMember_(body);
       touchDevice_(member.name, device, false);
     }
-    return ok_(spec.fn(body, member, device));
+    var res = ok_(spec.fn(body, member, device));
+    if (member && NOT_WRITES_.indexOf(action) < 0) markOwnChange_(member.name);
+    return res;
   } catch (err) {
     if (err && err.userFacing) {
       var out = { ok: false, error: err.message, code: err.code };
@@ -109,11 +116,15 @@ function flushRole_(role) {
 }
 
 function clearCaches_() {
-  ROLES_.concat(['calendar']).forEach(flushRole_);
+  ROLES_.concat(['calendar', 'brief']).forEach(flushRole_);
   CacheService.getScriptCache().removeAll(['config', 'ids', 'order_categories']);
 }
 
 // ---- batch: several reads in one call (the app fetches everything once when it opens) ---
+
+// Actions that change nothing the 요약 shows (anything else marks the caller's own 요약 for live reading).
+var NOT_WRITES_ = ['home', 'batch', 'widget', 'tap', 'tap.switch', 'attendance.month', 'schedule.range', 'equipment.list',
+                   'reservation.list', 'work.board', 'request.list', 'notice.list', 'order.list', 'budget.lab', 'budget.mine'];
 
 // Reads only: no writes, and not notice.get (opening a notice marks it read).
 var BATCH_READS_ = ['home', 'attendance.month', 'schedule.range', 'equipment.list', 'reservation.list',
@@ -147,51 +158,13 @@ function weekStart_(ymd) {
   return addDays_(ymd, -((dow + 6) % 7));
 }
 
-function home_(body, member) {
-  var today = today_(), from = weekStart_(today), to = addDays_(from, 6);
-  var out = { member: member.name, now: stamp_(), week: { from: from, to: to } };
-  var parts = {
-    attendance: function () { return attendanceToday_(member); },
-    // my duties this week, plus older ones that are still not done (first)
-    duties: function () {
-      return workData_().tasks.filter(function (t) {
-        return !t.done && t.date && t.date <= to && includesName_(t.people, member.name);
-      }).map(function (t) {
-        return { id: t.id, title: t.title || t.project, project: t.project, date: t.date, overdue: t.date < today };
-      }).filter(function (t) { return t.overdue || t.date >= from; });
-    },
-    // 업무 요청 to me that I have not checked yet
-    asks: function () { return requestsToMe_(member); },
-    // order requests where I am the person in charge, still open
-    requests: function () {
-      return orderList_({}, member).orders.filter(function (o) {
-        return o.mineHandle && (o.state === '요청' || o.state === '주문함');
-      }).map(function (o) {
-        return { id: o.id, item: o.item, requester: o.requester, date: o.date, category: o.category, state: o.state };
-      });
-    },
-    // calendar events about me + my equipment bookings, this week
-    schedule: function () {
-      var r = scheduleRange_({ from: from, to: to }, member);
-      return r.items.filter(function (i) { return i.mine && i.kind !== 'work'; }).map(function (i) {
-        return { kind: i.kind, id: i.id, title: i.kind === 'reservation' ? i.title.split(' · ')[0] : i.title,
-                 start: i.start, end: i.end, allDay: i.allDay, calendar: i.calendar || '', purpose: i.purpose || '' };
-      });
-    },
-    notices: function () {
-      var n = noticeList_({}, member).notices;
-      return { unread: n.filter(function (x) { return !x.read; }).length, latest: n.slice(0, 3) };
-    },
-    orders: function () {
-      var o = orderList_({}, member).orders;
-      return {
-        handle: o.filter(function (x) { return x.mineHandle && (x.state === '요청' || x.state === '주문함'); }).length,
-        mine: o.filter(function (x) { return x.mineRequest && (x.state === '요청' || x.state === '주문함'); }).length
-      };
-    }
-  };
-  Object.keys(parts).forEach(function (k) {
-    try { out[k] = parts[k](); } catch (e) { out[k] = { error: e.userFacing ? e.message : '불러오지 못함' }; }
-  });
-  return out;
+// home_ (the 요약 screen) lives in Briefing.gs: it reads the 데일리 브리핑 row made ahead of time.
+
+/** action tap: record the tap, then add my 요약 (from the 데일리 브리핑 row) so the result screen is the briefing. */
+function tapWithBrief_(body, member, device) {
+  var r = tap_(body, member, device);
+  if (body.brief !== false) {
+    try { r.briefing = home_({}, member); } catch (e) { r.briefing = null; }
+  }
+  return r;
 }

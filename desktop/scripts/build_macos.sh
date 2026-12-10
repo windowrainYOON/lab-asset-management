@@ -64,6 +64,13 @@ mkdir -p "$OCR_CACHE" build/ocr_models
 "$VPY" -c "import easyocr; easyocr.Reader(['ko', 'en'], gpu=False, verbose=False, model_storage_directory='$OCR_CACHE')"
 cp "$OCR_CACHE"/*.pth build/ocr_models/
 ADD_DATA+=(--add-data "build/ocr_models:ocr_models")
+# torchvision >= 0.29 names its native ops _C_stable.so / image_stable.so, which PyInstaller's
+# hook misses ("operator torchvision::nms does not exist" inside the app): add them by hand.
+TV_DIR="$("$VPY" -c 'import os, torchvision; print(os.path.dirname(torchvision.__file__))')"
+BIN_ARGS=()
+for so in "$TV_DIR"/*.so; do
+  [ -f "$so" ] && BIN_ARGS+=(--add-binary "$so:torchvision")
+done
 
 # Where the built app keeps its state: the project's state/ folder when there is one.
 if [ -n "$STATE_DIR" ]; then
@@ -84,6 +91,7 @@ rm -rf dist
   --hidden-import google_auth_oauthlib.flow \
   --exclude-module tkinter \
   "${ADD_DATA[@]}" \
+  ${BIN_ARGS[@]+"${BIN_ARGS[@]}"} \
   $( [ -f build/secrets/google_client.json ] && echo --add-data build/secrets/google_client.json:secrets ) \
   app/main.py
 

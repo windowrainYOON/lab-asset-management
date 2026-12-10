@@ -353,6 +353,22 @@ QAbstractSpinBox[compact="true"]:focus { padding-right: {{sub:field-pad:2}}; }
 #readerChip:hover { background: {{hover}}; }
 #readerChip:checked { background: {{fill:accent}}; color: {{on:accent}}; border: 1px solid {{fill:accent}}; }
 #readerChip:focus { border: 2px solid {{c:primary-focus}}; }
+/* read chips only show who has read it (no click): read = green tint, not yet = hairline.
+   vote chips are the poll's choices: chosen = accent fill, no ✓ (color tells it apart). */
+#readChip, #readChipNo { border-radius: {{r:field}}; padding: 0 {{s:control-pad}};
+              min-height: {{s:row-compact}}; max-height: {{s:row-compact}}; }
+#readChip { background: {{a:green:0.18}}; color: {{c:label}}; border: 1px solid transparent; }
+#readChipNo { background: transparent; color: {{t:gray@region-box}}; border: 1px solid {{c:separator}}; }
+#voteChip { background: {{c:background}}; color: {{c:label}}; border: 1px solid {{c:separator}};
+            border-radius: {{r:field}}; padding: 0 {{s:control-pad}}; text-align: left;
+            min-height: {{s:row-compact}}; max-height: {{s:row-compact}}; }
+#voteChip:hover { background: {{hover}}; }
+#voteChip:checked { background: {{fill:accent}}; color: {{on:accent}}; border: 1px solid {{fill:accent}}; font-weight: 600; }
+#voteChip:focus { border: 2px solid {{c:primary-focus}}; }
+#voteChip:disabled { color: {{t:gray@region-box}}; }
+#voteChip:checked:disabled { background: {{a:accent:0.45}}; color: {{on:accent}}; }
+#pollBox { background: {{mix:region-box:label:0.05}}; border: none; border-radius: {{r:card}}; }
+#pollBox QLabel { background: transparent; }
 #noticeRow { background: transparent; border-radius: {{r:field}}; }
 #noticeRow:hover { background: {{hover}}; }
 #noticeRow QLabel { background: transparent; }

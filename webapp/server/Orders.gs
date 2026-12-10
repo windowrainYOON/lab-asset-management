@@ -56,12 +56,45 @@ function orderList_(body, member) {
   list.forEach(function (o) {
     o.mineRequest = samePerson_(o.requester, member.name);
     o.mineHandle = samePerson_(o.owner, member.name);
+    o.lane = orderLane_(o);
   });
   return {
     orders: list,
     categories: orderCategories_().map(function (c) { return { name: c.name, owner: c.owner }; }),
     contact: orderOwner_('').name
   };
+}
+
+/**
+ * Which of my three order groups an order belongs to (needs mineRequest/mineHandle):
+ * 'doing' = 주문함 that I handle, or that I ordered myself with no one in charge (주문서);
+ * 'mine' = I asked someone else, still 요청/주문함; 'incoming' = I am in charge, still 요청; '' = none.
+ * 입고됨 within ORDER_KEEP_DAYS_ keeps its group (shown faded), so the dot strips don't empty at once.
+ */
+var ORDER_KEEP_DAYS_ = 7;
+function orderLane_(o) {
+  var open = o.state === '요청' || o.state === '주문함';
+  var recent = o.state === '입고됨' && o.received && String(o.received).slice(0, 10) >= addDays_(today_(), -ORDER_KEEP_DAYS_);
+  if (!open && !recent) return '';
+  var mineNoOwner = o.mineRequest && !String(o.owner || '').trim();
+  if (o.mineHandle || mineNoOwner) {
+    if (o.state === '요청') return o.mineHandle ? 'incoming' : 'doing';
+    return 'doing';
+  }
+  if (o.mineRequest) return 'mine';
+  return '';
+}
+
+/** My three order groups for 요약 and the widget: open ones newest first, plus how many arrived lately. */
+function orderLanes_(member) {
+  var out = { doing: [], mine: [], incoming: [], arrived: { doing: 0, mine: 0, incoming: 0 } };
+  orderList_({}, member).orders.forEach(function (o) {
+    if (!o.lane) return;
+    if (o.state === '입고됨') { out.arrived[o.lane]++; return; }
+    out[o.lane].push({ id: o.id, item: o.item, requester: o.requester, owner: o.owner, date: o.date,
+                       ordered: o.ordered, state: o.state, category: o.category });
+  });
+  return out;
 }
 
 function orderInput_(body) {
