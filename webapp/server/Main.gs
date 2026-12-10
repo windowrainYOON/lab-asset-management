@@ -27,6 +27,14 @@ function actions_() {
   'work.check': { fn: workCheck_ },
   'work.takeover': { fn: workTakeOver_ },
   'work.goal': { fn: workGoal_ },
+  'work.swap': { fn: workSwap_ },
+  'work.swapAnswer': { fn: workSwapAnswer_ },
+  'work.guide': { fn: workGuide_ },
+  'work.guideCheck': { fn: workGuideCheck_ },
+  'stock.search': { fn: stockSearch_ },
+  'leave.list': { fn: leaveList_ },
+  'leave.create': { fn: leaveCreate_ },
+  'leave.cancel': { fn: leaveCancel_ },
   'request.list': { fn: requestList_ },
   'request.create': { fn: requestCreate_ },
   'request.ack': { fn: requestAck_ },
@@ -124,11 +132,12 @@ function clearCaches_() {
 
 // Actions that change nothing the 요약 shows (anything else marks the caller's own 요약 for live reading).
 var NOT_WRITES_ = ['home', 'batch', 'widget', 'tap', 'tap.switch', 'attendance.month', 'schedule.range', 'equipment.list',
-                   'reservation.list', 'work.board', 'request.list', 'notice.list', 'order.list', 'budget.lab', 'budget.mine'];
+                   'reservation.list', 'work.board', 'request.list', 'notice.list', 'order.list', 'budget.lab', 'budget.mine',
+                   'work.guide', 'stock.search', 'leave.list'];
 
 // Reads only: no writes, and not notice.get (opening a notice marks it read).
 var BATCH_READS_ = ['home', 'attendance.month', 'schedule.range', 'equipment.list', 'reservation.list',
-                    'work.board', 'request.list', 'notice.list', 'order.list', 'budget.lab', 'budget.mine'];
+                    'work.board', 'request.list', 'notice.list', 'order.list', 'budget.lab', 'budget.mine', 'stock.search'];
 
 /** action batch: {calls: [{action, data}]} → {results: [{ok, ...}]}, one result per call, in order. */
 function batch_(body, member, device) {

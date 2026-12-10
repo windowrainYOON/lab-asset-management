@@ -292,6 +292,7 @@ function home_(body, member) {
   out.source = row ? { kind: 'brief', made: row.made } : { kind: 'live', made: stamp_() };
   // 이번 주 당번 is checked off right here: always worked out now (the work file is cached)
   try { out.duties = myDuties_(member); } catch (e) { out.duties = { error: e.userFacing ? e.message : '불러오지 못함' }; }
+  try { out.swaps = mySwaps_(member).filter(function (s) { return s.toMe && s.state === '요청'; }); } catch (e) { out.swaps = []; }
   try { out.attendance = attendanceToday_(member); } catch (e) { out.attendance = { error: e.userFacing ? e.message : '불러오지 못함' }; }
   if (member.manager && out.lab) {
     try { out.lab.attendance = labAttendance_(member); } catch (e) { out.lab.attendance = { error: '불러오지 못함' }; }

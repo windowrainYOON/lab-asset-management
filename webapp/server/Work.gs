@@ -94,8 +94,7 @@ function workData_() {
       return {
         id: r.ID, name: r['이름'], kind: workKind_(kind), memo: r['메모'] || '',
         freq: freq, duty: r['업무 이름'] || r['이름'], members: splitNames_(String(r['담당자'] || '').replace(/\n/g, ',')),
-        perTurn: Math.max(1, parseInt(r['회차 인원'], 10) || 1), unit: workUnit_(freq), step: workStep_(freq, r['간격']),
-        guideOff: /^(끔|off|false|no|0|x)$/i.test(String(r['온보딩 보이기'] || '').trim())
+        perTurn: Math.max(1, parseInt(r['회차 인원'], 10) || 1), unit: workUnit_(freq), step: workStep_(freq, r['간격'])
       };
     });
     var tasks = table_(book, '업무').rows.filter(function (r) { return r.ID; }).map(function (r) {
@@ -107,10 +106,8 @@ function workData_() {
       };
     }).sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : a.id < b.id ? -1 : 1; });
     var guides = onboardingRows_(book);
-    projects.forEach(function (p) {
-      p.onboarding = p.guideOff ? [] : (guides[p.id] || []);
-      delete p.guideOff;
-    });
+    // 2026-12-10: onboarding is always shown (the old '온보딩 보이기' column is ignored)
+    projects.forEach(function (p) { p.onboarding = guides[p.id] || []; });
     var sprints = [];
     if (book.getSheetByName('스프린트')) {
       sprints = table_(book, '스프린트').rows.filter(function (r) { return r.ID; }).map(function (r) {
@@ -327,12 +324,30 @@ function workBoard_(body, member) {
   var guides = d.projects.filter(function (p) { return p.onboarding.length; }).map(function (p) {
     return { id: p.id, name: p.name, kind: p.kind, people: p.members, mine: includesName_(p.members, member.name), steps: p.onboarding };
   });
+  try { guideAttach_(guides); } catch (e) { /* no shared checks yet: the list still shows */ }
   var duties = myDuties_(member, today);
   var count = {};
   guides.forEach(function (g) { count[g.id] = g.steps.length; });
   duties.forEach(function (t) { t.onboarding = count[t.projectId] || 0; });
+  var swaps = [];
+  try { swaps = mySwaps_(member, today); } catch (e) { swaps = []; }
+  addSwapOptions_(d, duties, swaps, member, today);
   return { today: today, projects: cards, owners: owners, mine: mine, overdue: overdue, duties: duties,
-           sprints: mySprints_(member, today), onboardings: guides };
+           sprints: mySprints_(member, today), onboardings: guides, swaps: swaps };
+}
+
+/** 차례 바꾸기 on 내 일: each open dated turn of mine gets the turns it could trade with, or the swap that waits. */
+function addSwapOptions_(d, duties, swaps, member, today) {
+  var proj = {};
+  d.projects.forEach(function (p) { proj[p.id] = p; });
+  duties.forEach(function (t) {
+    var p = proj[t.projectId];
+    if (!p || t.state !== 'turn' || t.done || p.unit === 'asneeded') return;
+    var wait = swaps.filter(function (s) { return s.state === '요청' && ((s.mine && s.mine.id === t.id) || (s.theirs && s.theirs.id === t.id)); })[0];
+    if (wait) { t.swap = { id: wait.id, with: wait.toMe ? wait.from : wait.to, toMe: wait.toMe }; return; }
+    var task = d.tasks.filter(function (x) { return x.id === t.id; })[0];
+    if (task) t.swapWith = swapCandidates_(d, p, task, member, today);
+  });
 }
 
 /** Tasks in a date range (for 일정). Owner duties have no dated tasks. */

@@ -515,9 +515,9 @@ test('work: onboarding steps from the 온보딩 tab, hidden by 온보딩 보이�
   assert.deepStrictEqual(g.steps.map(s => s.title), ['장갑 끼기', '벤치 소독']);
   assert.deepStrictEqual(g.steps[1].checks, ['벤치 닦았어요', '피펫 거치대 닦았어요', '1분 말렸어요']);
   assert.ok(w.duties.length && w.duties.every(t => t.onboarding === 2));
-  w = withGuides(true).as('가나다', { action: 'work.board' });
-  assert.deepStrictEqual(w.onboardings.map(x => x.id), ['p0000002']);
-  assert.ok(w.duties.every(t => t.onboarding === 0));
+  w = withGuides(true).as('가나다', { action: 'work.board' });   // 2026-12-10: always shown, '끔' is ignored
+  assert.deepStrictEqual(w.onboardings.map(x => x.id), ['p0000001', 'p0000002']);
+  assert.ok(w.duties.every(t => t.onboarding === 2));
   assert.deepStrictEqual(fresh().as('가나다', { action: 'work.board' }).onboardings, []);   // no tab at all
 });
 test('schedule: calendar + bookings + work, mine flags', () => {
@@ -838,6 +838,98 @@ test('orders in three groups: 진행 중 · 내 요청 · 들어온 요청 (+ �
   assert.deepStrictEqual([home.orders3.doing.length, home.orders3.arrived.doing], [0, 1]);
   h.setNow('2026-11-20T09:00:00+09:00');
   assert.deepStrictEqual([lane('라마바'), lane('사아자')], ['', '']);           // gone after 7 days
+});
+
+
+console.log('7묶음 (2026-12-10)');
+function guideBooks() {
+  const b = books();
+  b.WRK['온보딩'] = [['업무 ID', '순서', '제목', '내용', '체크박스'],
+    ['p0000001', '1', '장갑 끼기', '', '장갑 꼈어요'],
+    ['p0000001', '2', '벤치 소독', '', '벤치 닦았어요\n피펫 거치대 닦았어요'],
+    ['p0000001', '3', '마무리', '읽기만 하는 단계', '']];
+  return b;
+}
+test('온보딩 함께 체크: anyone, any order; only the checker unchecks; the last box ends the round', () => {
+  const h = fresh({ books: guideBooks() });
+  let g = h.as('가나다', { action: 'work.board' }).onboardings[0];
+  assert.deepStrictEqual([g.round, g.total, g.filled, g.last], [1, 4, 0, null]);   // the step with no box has one
+  let r = h.as('라마바', { action: 'work.guideCheck', projectId: 'p0000001', step: 3, box: 1 });   // a later step first
+  assert.ok(r.ok && r.filled === 1 && !r.complete, JSON.stringify(r));
+  r = h.as('사아자', { action: 'work.guideCheck', projectId: 'p0000001', step: 3, box: 1 });       // already checked: no new row
+  assert.strictEqual(r.already, '라마바');
+  assert.strictEqual(h.as('가나다', { action: 'work.guideCheck', projectId: 'p0000001', step: 3, box: 1, on: false }).code, 'rule');
+  assert.ok(h.as('가나다', { action: 'work.guideCheck', projectId: 'p0000001', step: 1, box: 1 }).ok);
+  assert.ok(h.as('가나다', { action: 'work.guideCheck', projectId: 'p0000001', step: 2, box: 2 }).ok);
+  g = h.as('사아자', { action: 'work.guide', projectId: 'p0000001' });
+  assert.deepStrictEqual(g.checks.map(c => c.step + '-' + c.box + ':' + c.who), ['1-1:가나다', '2-2:가나다', '3-1:라마바']);
+  assert.ok(h.as('가나다', { action: 'work.guideCheck', projectId: 'p0000001', step: 2, box: 2, on: false }).filled === 2);   // my own: OK
+  assert.ok(h.as('가나다', { action: 'work.guideCheck', projectId: 'p0000001', step: 2, box: 2 }).ok);
+  r = h.as('사아자', { action: 'work.guideCheck', projectId: 'p0000001', step: 2, box: 1 });
+  assert.ok(r.complete && r.round === 2 && r.filled === 0 && r.last.round === 1, JSON.stringify(r));
+  assert.strictEqual(h.as('가나다', { action: 'work.guideCheck', projectId: 'p0000001', step: 9, box: 1 }).code, 'gone');
+  const sh = h.books.WRK.getSheetByName('온보딩 체크');
+  assert.deepStrictEqual(sh.data[0], ['ID', '업무 ID', '회차', '단계', '칸', '누가', '언제']);
+});
+test('차례 바꾸기: ask → the other person accepts → the two turns trade people; decline / cancel / rules', () => {
+  const h = fresh();
+  let w = h.as('가나다', { action: 'work.board' });
+  const mine = w.duties.filter(t => t.id === 't0000002')[0];
+  assert.deepStrictEqual(mine.swapWith.map(x => x.id + ':' + x.people.join()), ['t0000003:라마바']);
+  assert.strictEqual(h.as('사아자', { action: 'work.swap', id: 't0000002', otherId: 't0000003' }).code, 'rule');   // not mine
+  let r = h.as('가나다', { action: 'work.swap', id: 't0000002', otherId: 't0000003' });
+  assert.ok(r.ok && r.to === '라마바', JSON.stringify(r));
+  assert.ok(h.mails.some(m => m.to === 'b@example.com' && /차례 바꾸기/.test(m.subject)));
+  assert.strictEqual(h.as('가나다', { action: 'work.swap', id: 't0000002', otherId: 't0000003' }).code, 'rule');   // waits already
+  assert.deepStrictEqual(h.as('가나다', { action: 'work.board' }).duties.filter(t => t.id === 't0000002')[0].swap, { id: r.id, with: '라마바', toMe: false });
+  const home = h.as('라마바', { action: 'home' });
+  assert.deepStrictEqual(home.swaps.map(s => s.from + ':' + s.mine.id + ':' + s.theirs.id), ['가나다:t0000002:t0000003']);
+  assert.strictEqual(h.as('가나다', { action: 'work.swapAnswer', id: r.id, answer: 'accept' }).code, 'rule');   // sender can't accept
+  assert.ok(h.as('라마바', { action: 'work.swapAnswer', id: r.id, answer: 'accept' }).ok);
+  const wk = h.books.WRK.getSheetByName('업무'), head = wk.data[0];
+  const who = id => wk.data.filter(x => x[0] === id)[0][head.indexOf('담당자')];
+  assert.deepStrictEqual([who('t0000002'), who('t0000003')], ['라마바', '가나다']);
+  assert.strictEqual(h.as('라마바', { action: 'work.swapAnswer', id: r.id, answer: 'decline' }).code, 'rule');   // already answered
+  const r2 = h.as('가나다', { action: 'work.swap', id: 't0000003', otherId: 't0000002' });
+  assert.ok(h.as('가나다', { action: 'work.swapAnswer', id: r2.id, answer: 'cancel' }).ok);
+  assert.strictEqual(h.as('라마바', { action: 'home' }).swaps.length, 0);
+});
+test('휴가 넣기: an all-day lab-calendar event the desktop app reads as 휴가; overlap refused; only mine removed', () => {
+  const h = fresh();
+  let r = h.as('가나다', { action: 'leave.create', from: '2026-11-16', to: '2026-11-17', kind: 'full', memo: '가족 행사' });
+  assert.ok(r.ok, JSON.stringify(r));
+  const ev = h.run('Calendar.Events.get("labcal", ' + JSON.stringify(r.id) + ')');
+  assert.deepStrictEqual([ev.summary, ev.start.date, ev.end.date], ['가나다 연차', '2026-11-16', '2026-11-18']);
+  const p = ev.extendedProperties.private;
+  assert.deepStrictEqual([p.am_kind, p.am_leave, p.am_assignee, p.am_assignee_name], ['leave', 'full', 'a@example.com', '가나다']);
+  assert.strictEqual(h.as('가나다', { action: 'leave.create', from: '2026-11-17', kind: 'am' }).code, 'rule');   // overlaps
+  const am = h.as('가나다', { action: 'leave.create', from: '2026-11-19', to: '2026-11-25', kind: 'pm' });
+  assert.ok(am.ok && am.to === '2026-11-19' && am.title === '가나다 오후 반차', JSON.stringify(am));
+  assert.deepStrictEqual(h.as('가나다', { action: 'leave.list' }).leaves.map(l => l.from + ':' + l.kind), ['2026-11-16:full', '2026-11-19:pm']);
+  assert.strictEqual(h.as('라마바', { action: 'leave.list' }).leaves.length, 0);
+  assert.strictEqual(h.as('라마바', { action: 'leave.cancel', id: r.id }).code, 'rule');
+  assert.ok(h.as('가나다', { action: 'leave.cancel', id: r.id }).ok);
+  assert.strictEqual(h.as('가나다', { action: 'leave.create', from: '2026-11-20', to: '2026-11-18' }).code, 'rule');
+});
+test('재고 찾기: common + my personal items from the desktop index; nobody else\'s; no index → ready false', () => {
+  assert.deepStrictEqual(fresh().as('가나다', { action: 'stock.search', q: 'x' }).ready, false);
+  const cfg = JSON.parse(JSON.stringify(CONFIG));
+  cfg.webapp.stock_index = 'STOCKIDX';
+  const idx = { version: 1, made: '2026-11-11 08:00', items: [
+    { name: 'Anti-GFP', scope: 'common', file: '항체', qty: 2, location: '-20 A칸', cat: 'ab290' },
+    { name: 'Anti-Actin', scope: 'common', file: '항체', qty: 0, out: true, location: '-20 A칸' },
+    { name: 'GFP plasmid', scope: 'personal', owner: '가나다', file: '가나다 플라스미드', qty: 1, low: true },
+    { name: 'GFP mRNA', scope: 'personal', owner: '라마바', file: '라마바 시약', qty: 5 }] };
+  const h = fresh({ config: cfg, files: { CATFILE: { name: '항체.xlsx', mime: 'application/vnd.google-apps.spreadsheet' },
+                                          STOCKIDX: { name: 'Asset Manager 재고 색인.json', text: JSON.stringify(idx) } } });
+  let r = h.as('가나다', { action: 'stock.search', q: 'gfp' });
+  assert.deepStrictEqual(r.items.map(x => x.name + ':' + x.scope), ['GFP plasmid:personal', 'Anti-GFP:common']);
+  assert.strictEqual(r.made, '2026-11-11 08:00');
+  r = h.as('라마바', { action: 'stock.search', q: 'GFP' });
+  assert.deepStrictEqual(r.items.map(x => x.name), ['GFP mRNA', 'Anti-GFP']);
+  r = h.as('가나다', { action: 'stock.search', q: '' });   // nothing typed: what runs low
+  assert.deepStrictEqual(r.items.map(x => x.name), ['GFP plasmid', 'Anti-Actin']);
+  assert.deepStrictEqual(h.as('가나다', { action: 'stock.search', q: '-20 actin' }).items.map(x => x.name), ['Anti-Actin']);
 });
 
 console.log(`\n${count - failures}/${count} passed`);

@@ -31,17 +31,24 @@ function month() {
 }
 
 function options() {
-  const members = NAMES.map((n, i) => ({ name: n, email: 'member' + (i + 1) + '@example.com' }));
+  const members = NAMES.map((n, i) => ({ name: n, email: 'member' + (i + 1) + '@example.com', manager: i === 0 }));
   return {
     now: NOW,
     config: {
-      members, webapp: { pin: pin('test-pin-42'), pin_history: [] },
+      members, webapp: { pin: pin('test-pin-42'), pin_history: [], stock_index: 'STOCKIDX' },
       calendar: { calendars: [{ id: 'labcal', name: '연구실', color: '#af52de' }] },
       categories: { CAT1: { owner: { name: '김민준', email: 'member1@example.com' }, sort_order: 0 },
                     CAT2: { owner: { name: '이서연', email: 'member2@example.com' }, sort_order: 1 } },
       orders: { contact: { name: '정하늘', email: 'member5@example.com' } }, location_sets: []
     },
-    files: { CAT1: { name: '세포 배양.xlsx' }, CAT2: { name: '항체.xlsx' } },
+    files: { CAT1: { name: '세포 배양.xlsx' }, CAT2: { name: '항체.xlsx' },
+             STOCKIDX: { name: 'Asset Manager 재고 색인.json', text: JSON.stringify({ version: 1, made: '2026-11-12 08:30', items: [
+               { name: 'DMEM, high glucose', scope: 'common', file: '세포 배양', qty: 3, unit: '병', location: '4℃ 냉장고 2칸', maker: 'Gibco', cat: '11965092' },
+               { name: 'Trypsin-EDTA 0.25%', scope: 'common', file: '세포 배양', qty: 1, unit: '병', location: '-20 냉동고 A', maker: 'Gibco', cat: '25200056', low: true },
+               { name: 'FBS, qualified', scope: 'common', file: '세포 배양', qty: 0, location: '-20 냉동고 A', maker: 'Gibco', cat: '26140079', out: true },
+               { name: 'Anti-GFP antibody', scope: 'common', file: '항체', qty: 2, location: '4℃ 냉장고 1칸', maker: 'Abcam', cat: 'ab290' },
+               { name: 'pEGFP-N1', scope: 'personal', owner: '김민준', file: '김민준 플라스미드', qty: 1, location: '-80 B-3', low: true },
+               { name: 'HeLa stock', scope: 'personal', owner: '이서연', file: '이서연 세포', qty: 6, location: 'LN2 2번' }] }) } },
     ids: { attendance: 'ATT', reservations: 'RES', notices: 'NOT', order_requests: 'ORD', work: 'WRK', budget: 'BUD', overlay: 'CONFIG' },
     props: { DB_SHEET_ID: 'DB', ALLOW_PLAIN_TAP: '1' },
     calendars: {
