@@ -514,3 +514,14 @@ main.view > * { transition: opacity .2s; }
 .gd-ok { display: inline-grid; place-items: center; color: var(--hig-green, #34c759); margin-bottom: 12px; }
 .gd-ok .hig-icon { width: 64px; height: 64px; }
 .wd-row .duty-btn + .duty-hit { margin-left: 2px; }
+
+/* 2026-12-10 꼬인 경로 고치기 (7묶음) */
+.sh-acts { display: inline-flex; gap: 4px; align-items: center; }
+.today .hint .hint-t { flex: 1; min-width: 0; }
+.today .hint .duty-btn { margin-left: auto; }
+.gd-n { font: 600 13px/18px var(--font-sans); color: var(--secondary-label); min-width: 64px; text-align: right; }
+.gd-note { font: 400 13px/18px var(--font-sans); color: var(--secondary-label); margin: 10px 4px 0; }
+.gd-ck .hig-list__text { display: flex; flex-direction: column; min-width: 0; }
+.gd-top { margin-top: 4px; }
+.stock-bar { margin-top: 8px; }
+.stock-q { width: 100%; }

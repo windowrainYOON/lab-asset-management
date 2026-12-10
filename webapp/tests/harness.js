@@ -157,10 +157,20 @@ function load(opts) {
       getFoldersByName: () => ({ hasNext: () => false }),
       createFolder: () => ({})
     },
-    Calendar: { Events: { list: (calId, q) => ({ items: ((opts.calendars || {})[calId] || []).filter(ev => {
-      const t = x => new Date(x.dateTime || (x.date + 'T00:00:00+09:00')).getTime();
-      return t(ev.start) < new Date(q.timeMax).getTime() && new Date(q.timeMin).getTime() < t(ev.end);
-    }) }) } },
+    Calendar: { Events: {
+      list: (calId, q) => ({ items: ((opts.calendars || {})[calId] || []).filter(ev => {
+        const t = x => new Date(x.dateTime || (x.date + 'T00:00:00+09:00')).getTime();
+        return t(ev.start) < new Date(q.timeMax).getTime() && new Date(q.timeMin).getTime() < t(ev.end);
+      }) }),
+      insert: (ev, calId) => {
+        const cals = opts.calendars = opts.calendars || {};
+        const made = Object.assign(JSON.parse(JSON.stringify(ev)), { id: 'ev' + crypto.randomBytes(4).toString('hex') });
+        (cals[calId] = cals[calId] || []).push(made);
+        return made;
+      },
+      get: (calId, id) => { const ev = ((opts.calendars || {})[calId] || []).find(e => e.id === id); if (!ev) throw new Error('Not Found'); return ev; },
+      remove: (calId, id) => { const l = (opts.calendars || {})[calId] || []; const i = l.findIndex(e => e.id === id); if (i >= 0) l.splice(i, 1); }
+    } },
     MailApp: { sendEmail: m => { mails.push(m); } },
     ContentService: { createTextOutput: t => ({ text: t, setMimeType() { return this; } }), MimeType: { JSON: 'json' } },
     ScriptApp: {},

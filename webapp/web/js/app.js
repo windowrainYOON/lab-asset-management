@@ -144,10 +144,11 @@
   var CACHE_KEY = 'lab_cache_v1';
   var STALE_MS = 5 * 60 * 1000;
   var READS = ['home', 'attendance.month', 'schedule.range', 'equipment.list', 'reservation.list', 'work.board',
-               'request.list', 'notice.list', 'notice.get', 'order.list', 'budget.lab', 'budget.mine'];
+               'request.list', 'notice.list', 'notice.get', 'order.list', 'budget.lab', 'budget.mine', 'work.guide', 'stock.search', 'leave.list'];
   // a write → the saved answers it can change (dropped, so the screen asks the server again)
   var TOUCHES = { reservation: ['reservation.', 'home', 'schedule.'], notice: ['notice.', 'home'], order: ['order.', 'home'],
-                  tap: ['home', 'attendance.'], request: ['request.', 'home'], work: ['work.', 'home', 'request.'] };
+                  tap: ['home', 'attendance.'], request: ['request.', 'home'], work: ['work.', 'home', 'request.'],
+                  leave: ['home', 'schedule.', 'attendance.'] };
   var saved = readSaved();
   var tracking = null;   // keys a screen's fetcher asked for
   var bypass = false;    // true while a refresh is fetching (skip the saved answers)
@@ -440,7 +441,7 @@
 
   var TABS = [['home', 'grid', '요약'], ['schedule', 'cal', '일정'], ['res', 'scope', '예약'], ['work', 'check', '업무'], ['lab', 'flask', '연구실']];
   var TAB_OF = { home: 'home', me: 'home', schedule: 'schedule', res: 'res', eq: 'res', work: 'work', guides: 'work',
-                 lab: 'lab', notices: 'lab', notice: 'lab', orders: 'lab', order: 'lab', budget: 'lab', ledger: 'lab' };
+                 lab: 'lab', stock: 'lab', today: 'lab', notices: 'lab', notice: 'lab', orders: 'lab', order: 'lab', budget: 'lab', ledger: 'lab' };
   function tabbar(sel) {
     return el('div.hig-tabbar.hig-glass.tabbar', { role: 'tablist' }, TABS.map(function (t) {
       return el('a.hig-tab', { role: 'tab', href: '#/' + t[0], 'aria-selected': t[0] === sel ? 'true' : 'false' }, icon(t[1], 'hig-icon hig-icon--large'), t[2]);
@@ -660,21 +661,12 @@
       }
       return el('div', out);
     }
-    if (b.manager && b.lab) {   // a manager: the lab first, then my own things in one line
-      out = out.concat(labView(b.lab));
-      var mySch = upcoming(onDay(arr(b.schedule), today)).length;
-      var myAsk = arr(b.asks).filter(function (x) { return x.toMe && !x.acked; }).length;
-      var myDuty = arr(b.duties).filter(function (t) { return t.date === today || t.overdue; }).length;
-      out.push(sectionHeader('나의 일'));
-      out.push(list([row({ icon: 'grid', color: '#636366', title: '내 일정 ' + mySch + ' · 당번 ' + myDuty + ' · 요청 ' + myAsk + ' · 공지 ' + ((b.notices || {}).unread || 0),
-        sub: '눌러서 내 요약 보기', onclick: function () { go('home'); } })]));
-      return el('div', out);
-    }
+    // 2026-12-10: the tap shows only my own things, for managers too (연구실 오늘 is on the 연구실 tab)
     if (!a.error) out.push(el('div.stats',
       el('div.stat', el('span.stat-n', String((a.stats || {}).present || 0), el('small', '일')), el('span.stat-l', '이번 달 출근')),
       el('div.stat', el('span.stat-n', String((a.stats || {}).late || 0), el('small', '회')), el('span.stat-l', '지각')),
-      el('div.stat', el('span.stat-n', String(a.present || 0), el('small', '/' + (a.total || 0))), el('span.stat-l', '오늘 연구실'))));
-    out.push(sectionHeader(b.manager && b.lab ? '나의 일' : '오늘 브리핑'));
+      el('div.stat', el('span.stat-n', String(myLeftToday(b)), el('small', '개')), el('span.stat-l', '오늘 내 일'))));
+    out.push(sectionHeader('오늘 브리핑'));
     var sch = upcoming(onDay(arr(b.schedule), today));
     out.push(subHead('오늘 내 일정', sch.length));
     out.push(errNote(b.schedule) || (sch.length ? list(sch.map(scheduleRow)) : el('p.empty-note.sm', '오늘 남은 내 일정이 없어요.')));
@@ -705,8 +697,23 @@
     return el('div', out);
   }
   function orderAskRow(o) {
+    // state colours as everywhere else: 요청 blue · 주문함 orange · 입고 green
     return row({ icon: 'cart', color: '#ff9500', title: o.item, sub: '주문 요청 · ' + o.requester + ' · ' + whenText(o.date),
-      trail: el('span.pill' + (o.state === '주문함' ? '.blue' : ''), o.state), onclick: function () { go('order/' + o.id); } });
+      trail: status(STATE_KIND[o.state] || 'neutral', o.state, true), onclick: function () { go('order/' + o.id); } });
+  }
+  /** 오늘 내 일 (stat): what is left for me today — my 당번 turn going on now, 업무 요청 and order requests
+   * to me, 차례 바꾸기 to answer. Notices are not counted. */
+  function myLeftToday(b) {
+    var t = (b.attendance || {}).today || todayYmd();
+    var duty = arr(b.duties).filter(function (d) {
+      if (d.done || d.overdue) return false;
+      if (d.unit === 'asneeded') return d.state === 'mine';
+      var from = d.from || d.date, to = d.to || from;
+      return from <= t && t <= to;
+    }).length;
+    var asks = arr(b.asks).filter(function (x) { return x.toMe !== false && !x.acked; }).length;
+    var o3 = b.orders3 && !b.orders3.error ? arr(b.orders3.incoming).length : arr(b.requests).length;
+    return duty + asks + o3 + arr(b.swaps).length;
   }
   /** A manager's first block: the lab today. */
   function labView(lab) {
@@ -833,12 +840,13 @@
           el('div.today-top', el('span.hig-card__eyebrow', longDay(a.today)), badge),
           a.mine ? el('div.big-time' + (/^\d\d:\d\d$/.test(a.mine) ? '' : '.word'), a.mine) : el('div.big-time.word', a.work ? '아직 기록 없음' : (a.reason || '쉬는 날')),
           el('div.today-sub', (a.mineOut ? '퇴근 ' + a.mineOut + ' · ' : '') + (a.mineExcused ? '전날 늦은 퇴근이라 지각 아님' : '지각 기준 ' + a.deadline + ' 이후')),
-          el('div.hint', icon('nfc', 'hig-icon hig-icon--small'), a.mine ? '새벽 늦게 퇴근할 때 다시 찍으면 퇴근으로 남아요.' : '출입문 태그를 휴대폰 윗부분에 대면 기록돼요.')));
+          el('div.hint', icon('nfc', 'hig-icon hig-icon--small'), el('span.hint-t', a.mine ? '새벽 늦게 퇴근할 때 다시 찍으면 퇴근으로 남아요.' : '출입문 태그를 휴대폰 윗부분에 대면 기록돼요.'),
+            smallButton('휴가 넣기', 'gray', function () { leaveSheet(); }))));
         var st = a.stats || {};
         out.push(el('div.stats',
           el('div.stat', el('span.stat-n', String(st.present || 0), el('small', '일')), el('span.stat-l', '이번 달 출근')),
           el('div.stat', el('span.stat-n', String(st.late || 0), el('small', '회')), el('span.stat-l', '지각')),
-          el('div.stat', el('span.stat-n', String(a.present), el('small', '/' + a.total)), el('span.stat-l', '오늘 연구실'))));
+          el('div.stat', el('span.stat-n', String(myLeftToday(r)), el('small', '개')), el('span.stat-l', '오늘 내 일'))));
       }
       function arr(v) { return Array.isArray(v) ? v : []; }
       function err(v) { return v && v.error ? el('p.empty-note', v.error) : null; }
@@ -865,7 +873,7 @@
       // 내 일: 당번 turns + 업무 요청 to me (+ order requests I handle, when the server has no 세 갈래 yet), one list (2026-12-08)
       var o3 = r.orders3 && !r.orders3.error ? r.orders3 : null;
       out.push(err(r.duties) || err(r.asks) || (o3 ? null : err(r.requests)) || part(function () {
-        var mine = myWorkList(arr(r.duties), arr(r.asks), o3 ? [] : arr(r.requests), 'home');
+        var mine = myWorkList(arr(r.duties), arr(r.asks), o3 ? [] : arr(r.requests), 'home', arr(r.swaps));
         return [sectionHeader('내 일', mine.left ? mine.left + '개 남음' : null), mine.node];
       }));
 
@@ -882,7 +890,8 @@
               .concat(rows.length > 3 ? [row({ title: l.short + ' ' + (rows.length - 3) + '건 더 보기', accent: true, onclick: function () { go('orders/' + l.key); } })] : [])) : el('p.empty-note.sm', l.empty));
         }
         draw();
-        return el('div', sectionHeader('주문', textButton('모두 보기', function () { go('orders/lanes'); })), box);
+        return el('div', sectionHeader('주문', el('span.sh-acts', textButton('＋ 요청하기', function () { newOrder(); }, true),
+          textButton('모두 보기', function () { go('orders/lanes'); }))), box);
       }));
 
       // all notices
@@ -1415,6 +1424,7 @@
       var holder = (t.holder || []).join(', ');
       var trail = null;
       if (t.state === 'mine') trail = smallButton('완료', 'tint', function (btn) {
+        if (needsGuide(t)) return;
         ask(t.project + ' 완료할까요?', '다음 사람에게 차례가 넘어가요.', '완료').then(function (yes) {
           if (!yes) return;
           btn.disabled = true;
@@ -1438,11 +1448,19 @@
         trail: trail }, where) };
     }
     var box = el('input.hig-check', { type: 'checkbox', checked: t.done ? true : null, 'aria-label': t.project + ' 했어요' });
+    var gd = where === 'work' && t.onboarding ? guideOf(t.projectId) : null;
+    var lines = [t.done ? md(t.doneDay || today) + '에 했어요' : md(t.to) + '까지', withWhom(t.people)];
+    if (gd && gd.filled && !t.done) lines.push('온보딩 함께 ' + gd.filled + '/' + gd.total);
+    if (t.swap) lines.push(t.swap.toMe ? t.swap['with'] + '님이 바꾸자고 해요' : t.swap['with'] + '님에게 바꾸기 요청 중');
+    var swapBtn = null;
+    if (where === 'work' && !t.done && !t.swap && arr(t.swapWith).length) swapBtn = smallButton('바꾸기', 'gray', function () { swapSheet(t); });
     var node = wdRow({ tile: wdTile(t.from, null, t.from <= today && today <= t.to && !t.done), title: t.project,
-      lines: [t.done ? md(t.doneDay || today) + '에 했어요' : md(t.to) + '까지', withWhom(t.people)],
-      trail: withGuide(t, where, el('label.duty-hit', box)), done: t.done }, where);
+      lines: lines,
+      open: where === 'work' && t.swap && !t.swap.toMe ? function (e) { if (e && e.target.closest && e.target.closest('.duty-hit')) return; cancelSwap(t.swap); } : null,
+      trail: [swapBtn, el('label.duty-hit', box)], done: t.done }, where);
     box.addEventListener('change', function () {
       var on = box.checked;
+      if (on && needsGuide(t)) { box.checked = false; return; }
       box.disabled = true;
       node.classList.toggle('done', on);
       write('work.check', { id: t.id, on: on }).then(function () {
@@ -1460,67 +1478,92 @@
     return [smallButton('안내', 'gray', function () { guideSheet(g, t); }), trail];
   }
   function guideOf(id) { return (state.guides || []).filter(function (g) { return g.id === id; })[0] || null; }
-  function guideCount(g) { return g.steps.reduce(function (n, s) { return n + s.checks.length; }, 0); }
-  /** 업무 온보딩: one step per screen in a 92% sheet; 다음 lights up once every box of the step is checked.
-   * Progress stays on this phone for this turn (key = 업무 + 차례). The last screen can mark my 당번 done. */
+  function guideCount(g) { return g.steps.reduce(function (n, s) { return n + Math.max(1, s.checks.length); }, 0); }
+  /** A 업무 with onboarding is done only after every box was checked (by anyone) since this turn began.
+   * If not yet: open the onboarding instead and say so. → true when the duty must wait. */
+  function needsGuide(t) {
+    var g = t.onboarding ? guideOf(t.projectId) : null;
+    if (!g || !g.steps.length || g.total === undefined) return false;
+    var since = t.unit === 'asneeded' ? (t.since || t.from) : t.from;
+    if (g.last && String(g.last.at).slice(0, 10) >= (since || todayYmd())) return false;
+    toast('온보딩을 다 체크하면 완료돼요');
+    guideSheet(g, t);
+    return true;
+  }
+  /** 업무 온보딩 (2026-12-10): one step per screen in a 92% sheet; the checks are shared on the server.
+   * Anyone checks any box in any order; a box shows who checked it; only that person can uncheck it.
+   * The last box (by anyone) ends the round: my open 당번 of this 업무 is then marked done. */
   function guideSheet(g, duty) {
-    var key = 'lab_guide_' + g.id + '_' + (duty ? duty.id : 'any');
-    var prog = { step: 0, on: {} };
-    try { prog = JSON.parse(localStorage.getItem(key)) || prog; } catch (e) { /* none yet */ }
-    if (!(prog.step >= 0 && prog.step <= g.steps.length)) prog.step = 0;
-    function keep() { try { localStorage.setItem(key, JSON.stringify(prog)); } catch (e) { /* private mode */ } }
+    if (!g.steps.length) return;
+    var me = store('lab_member');
+    var st = { round: g.round || 1, checks: arr(g.checks), total: g.total || guideCount(g), filled: g.filled || 0 };
+    var step = 0;
+    for (var k = 0; k < g.steps.length; k++) { if (!stepFull(k)) { step = k; break; } }
+    var busy = false;
+    function boxes(i) { return g.steps[i].checks.length ? g.steps[i].checks : ['읽었어요']; }
+    function hit(i, j) { return st.checks.filter(function (c) { return c.step === i + 1 && c.box === j + 1; })[0] || null; }
+    function stepFull(i) { return boxes(i).every(function (c, j) { return !!hit(i, j); }); }
     var bars = g.steps.map(function () { return el('i'); });
     var body = el('div.gd-body');
     var foot = el('div.gd-foot');
+    var count = el('span.gd-n');
     var scrim = el('div.hig-scrim', { onclick: close });
     var box = el('div.hig-sheet.app-sheet.compose.gd-sheet', { role: 'dialog', 'aria-label': g.name + ' 온보딩' }, el('div.hig-sheet__grabber'),
-      el('div.sheet-bar', textButton('닫기', close), el('span.sheet-t', g.name), el('span.gd-pad')),
+      el('div.sheet-bar', textButton('닫기', close), el('span.sheet-t', g.name), count),
       el('div.gd-bars', { 'aria-hidden': 'true' }, bars), body, foot);
-    function close() { scrim.remove(); box.remove(); }
+    function close() { scrim.remove(); box.remove(); if (state.route === 'work' || state.route === 'guides') refresh('quiet'); }
+    function take(r) { st = { round: r.round, checks: arr(r.checks), total: r.total, filled: r.filled }; g.round = r.round; g.checks = st.checks; g.filled = r.filled; g.total = r.total; if (r.last) g.last = r.last; }
     function draw() {
-      body.textContent = ''; foot.textContent = '';
-      bars.forEach(function (b, i) { b.className = i < prog.step || prog.step === g.steps.length ? 'on' : i === prog.step ? 'cur' : ''; });
-      if (prog.step >= g.steps.length) return drawDone();
-      var st = g.steps[prog.step];
-      var next = el('button.hig-button.hig-button--prominent.gd-btn', { type: 'button', onclick: function () { prog.step++; keep(); draw(); } },
-        prog.step === g.steps.length - 1 ? '마치기' : '다음');
-      function sync() {
-        next.disabled = !st.checks.every(function (c, j) { return prog.on[prog.step + '-' + j]; });
-      }
-      var rows = st.checks.map(function (c, j) {
-        var id = prog.step + '-' + j;
-        var cb = el('input.hig-check', { type: 'checkbox', checked: prog.on[id] ? true : null });
-        cb.addEventListener('change', function () { if (cb.checked) prog.on[id] = 1; else delete prog.on[id]; keep(); sync(); });
-        return el('li.hig-list__row.gd-row', el('label.gd-ck', cb, el('span.hig-list__title', c)));
+      body.textContent = ''; foot.textContent = ''; foot.classList.remove('col');
+      count.textContent = '함께 ' + st.filled + '/' + st.total;
+      bars.forEach(function (b, i) { b.className = stepFull(i) ? 'on' : i === step ? 'cur' : ''; });
+      var s0 = g.steps[step];
+      var rows = boxes(step).map(function (c, j) {
+        var h = hit(step, j), mine = h && samePerson(h.who, me);
+        var cb = el('input.hig-check', { type: 'checkbox', checked: h ? true : null, disabled: h && !mine ? true : null });
+        cb.addEventListener('change', function () {
+          if (busy) { cb.checked = !cb.checked; return; }
+          busy = true; cb.disabled = true;
+          api('work.guideCheck', { projectId: g.id, step: step + 1, box: j + 1, on: cb.checked }).then(function (r) {
+            busy = false;
+            if (r.already) toast(r.already + '님이 먼저 체크했어요');
+            take(r);
+            if (r.complete) return finished(r);
+            draw();
+          }, function (e) { busy = false; failed(e); draw(); });
+        });
+        return el('li.hig-list__row.gd-row', el('label.gd-ck', cb, el('span.hig-list__text', el('span.hig-list__title', c),
+          h ? el('span.hig-list__subtitle', (mine ? '나' : h.who) + ' · ' + whenText(h.at)) : null)));
       });
-      body.appendChild(el('div', el('div.gd-k', (prog.step + 1) + ' / ' + g.steps.length), el('h2.gd-h', st.title),
-        st.body ? el('p.gd-d', st.body) : null, rows.length ? el('ul.hig-list.m.gd-list', rows) : null));
-      foot.appendChild(el('button.hig-button.gd-btn.gray', { type: 'button', disabled: prog.step ? null : true,
-        onclick: function () { prog.step--; keep(); draw(); } }, '이전'));
-      foot.appendChild(next);
-      sync();
+      body.appendChild(el('div', el('div.gd-k', (step + 1) + ' / ' + g.steps.length), el('h2.gd-h', s0.title),
+        s0.body ? el('p.gd-d', s0.body) : null, el('ul.hig-list.m.gd-list', rows),
+        el('p.gd-note', '누가 체크했는지 모두에게 보여요. 내가 누른 칸만 풀 수 있어요.')));
+      foot.appendChild(el('button.hig-button.gd-btn.gray', { type: 'button', disabled: step ? null : true,
+        onclick: function () { step--; draw(); } }, '이전'));
+      foot.appendChild(step < g.steps.length - 1
+        ? el('button.hig-button.hig-button--prominent.gd-btn', { type: 'button', onclick: function () { step++; draw(); } }, '다음')
+        : el('button.hig-button.hig-button--prominent.gd-btn', { type: 'button', onclick: close }, '닫기'));
       body.scrollTop = 0;
     }
-    function drawDone() {
+    function finished(r) {
+      body.textContent = ''; foot.textContent = '';
+      bars.forEach(function (b) { b.className = 'on'; });
+      count.textContent = '';
       var canMark = duty && !duty.done && (duty.unit !== 'asneeded' || duty.state === 'mine');
-      body.appendChild(el('div.gd-done', el('span.gd-ok', icon('bigcheck', 'hig-icon')), el('h2.gd-h', '다 했어요'),
-        el('p.gd-d', g.steps.length + '단계 · 체크 ' + guideCount(g) + '개를 마쳤어요.')));
+      var note = el('p.gd-d', g.steps.length + '단계 · 체크 ' + r.done.total + '개를 다 채웠어요. 다음 차례에는 처음부터 다시 체크해요.');
+      body.appendChild(el('div.gd-done', el('span.gd-ok', icon('bigcheck', 'hig-icon')), el('h2.gd-h', '다 했어요'), note));
       foot.classList.add('col');
-      if (canMark) foot.appendChild(el('button.hig-button.hig-button--prominent.gd-btn', { type: 'button', onclick: function (e) {
-        var btn = e.currentTarget;
-        btn.disabled = true;
-        write('work.check', { id: duty.id, on: true }).then(function () {
-          close(); toast(duty.unit === 'asneeded' ? '완료했어요. 다음 사람 차례예요' : '했어요로 표시했어요'); refresh('quiet');
-        }, function (err) { btn.disabled = false; failed(err); });
-      } }, '당번 완료로 표시'));
-      foot.appendChild(el('button.hig-button.hig-button--plain.gd-btn', { type: 'button', onclick: function () {
-        prog = { step: 0, on: {} }; keep(); close();
-      } }, canMark ? '닫기' : '처음으로 돌리고 닫기'));
+      foot.appendChild(el('button.hig-button.hig-button--prominent.gd-btn', { type: 'button', onclick: close }, '닫기'));
+      if (canMark) write('work.check', { id: duty.id, on: true }).then(function () {
+        duty.done = true;
+        note.textContent += duty.unit === 'asneeded' ? ' 당번도 완료했어요. 다음 사람 차례예요.' : ' 내 당번도 했어요로 표시했어요.';
+      }, failed);
     }
-    if (!g.steps.length) return;
     document.body.appendChild(scrim);
     document.body.appendChild(box);
     draw();
+    // others may have checked since the list was read: take the server's state now
+    api('work.guide', { projectId: g.id }).then(function (r) { if (!busy && document.body.contains(box)) { take(r); draw(); } }, function () {});
   }
   /** 업무 온보딩 list: every 업무 the lab head wrote one for, mine first. */
   function guidesScreen() {
@@ -1530,13 +1573,13 @@
       function rowOf(g) {
         var turn = duties.filter(function (t) { return t.projectId === g.id && !t.overdue; })[0] || null;
         var kind = g.kind === 'owner' ? '담당 ' + (g.people.join(', ') || '없음') : g.kind === 'milestone' ? '마일스톤' : '당번';
-        return row({ title: g.name, sub: kind + ' · ' + g.steps.length + '단계', onclick: function () { guideSheet(g, turn); } });
+        return row({ title: g.name, sub: kind + ' · ' + g.steps.length + '단계' + (g.filled ? ' · 함께 ' + g.filled + '/' + g.total : ''), onclick: function () { guideSheet(g, turn); } });
       }
       var mine = gs.filter(function (g) { return g.mine; }), rest = gs.filter(function (g) { return !g.mine; });
       if (!gs.length) return [el('p.empty-note', '아직 온보딩이 없어요.'), footnote('온보딩은 랩장이 데스크톱 앱 업무 탭에서 만들어요.')];
       return [mine.length ? sectionHeader('내 업무') : null, mine.length ? list(mine.map(rowOf)) : null,
         rest.length ? sectionHeader(mine.length ? '다른 업무' : '업무') : null, rest.length ? list(rest.map(rowOf)) : null,
-        footnote('온보딩은 랩장이 데스크톱 앱 업무 탭에서 만들어요. 체크한 칸은 이 휴대폰에만 남아요.')];
+        footnote('온보딩은 랩장이 데스크톱 앱 업무 탭에서 만들어요. 체크는 모두에게 같이 보이고, 칸을 다 채우면 다음 차례를 위해 비워져요.')];
     });
   }
   function askItem(x, where) {
@@ -1560,13 +1603,53 @@
       open: function () { go('order/' + o.id); } }, 'home') };
   }
   /** The 내 일 list. Past 당번 turns never show (old servers still send them as overdue). */
-  function myWorkList(duties, asks, orders, where) {
-    var items = duties.filter(function (t) { return !t.overdue; }).map(function (t) { return dutyItem(t, where); })
+  function myWorkList(duties, asks, orders, where, swaps) {
+    var items = arr(swaps).filter(function (x) { return x.toMe && x.state === '요청'; }).map(function (x) { return swapItem(x, where); })
+      .concat(duties.filter(function (t) { return !t.overdue; }).map(function (t) { return dutyItem(t, where); }))
       .concat(asks.map(function (x) { return askItem(x, where); }))
       .concat((orders || []).map(orderItem));
     items.sort(function (a, b) { return (a.done - b.done) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0); });
     return { left: items.filter(function (i) { return !i.done; }).length,
       node: items.length ? el('ul.hig-list.m.wd', items.map(function (i) { return i.node; })) : el('p.empty-note.sm', '나한테 온 일이 없어요.') };
+  }
+  /** 차례 바꾸기 asked of me: 수락 trades the two turns, 거절 keeps them. */
+  function swapItem(x, where) {
+    var a = x.mine || {}, b = x.theirs || {};
+    function answer(kind, btn) {
+      btn.disabled = true;
+      write('work.swapAnswer', { id: x.id, answer: kind }).then(function () {
+        toast(kind === 'accept' ? '바꿨어요. 이제 ' + dutyRange(a.from, a.to) + '가 내 차례예요' : '거절했어요');
+        refresh('quiet');
+      }, function (e) { btn.disabled = false; failed(e); });
+    }
+    var trail = where === 'work' ? [smallButton('거절', 'gray', function (btn) { answer('decline', btn); }),
+      smallButton('수락', 'tint', function (btn) {
+        ask('차례를 바꿀까요?', x.project + ' · 내 차례 ' + dutyRange(b.from, b.to) + ' ↔ ' + x.from + ' 차례 ' + dutyRange(a.from, a.to), '바꾸기')
+          .then(function (yes) { if (yes) answer('accept', btn); });
+      })] : null;
+    return { key: '0', done: false, node: wdRow({ tile: wdTile(null, '바꾸기', true), title: x.project,
+      lines: [x.from + '님이 차례를 바꾸자고 해요', '내 ' + dutyRange(b.from, b.to) + ' ↔ ' + dutyRange(a.from, a.to)], trail: trail }, where) };
+  }
+  /** 바꾸기 on my turn: pick another person's turn of the same 당번; they get a request to accept. */
+  function swapSheet(t) {
+    var chosen = null;
+    var rows = arr(t.swapWith).map(function (c) {
+      var r = el('input.hig-check', { type: 'radio', name: 'swapw', 'aria-label': c.people.join(', ') });
+      r.addEventListener('change', function () { chosen = c; });
+      return el('li.hig-list__row.gd-row', el('label.gd-ck', r, el('span.hig-list__text', el('span.hig-list__title', dutyRange(c.from, c.to)),
+        el('span.hig-list__subtitle', c.people.join(', ')))));
+    });
+    var body = el('div', el('p.reg-p', '내 차례 ' + dutyRange(t.from, t.to) + '와 바꿀 차례를 골라요. 상대가 수락하면 바뀌어요.'), el('ul.hig-list.m', rows));
+    sheet('차례 바꾸기 · ' + t.project, body, function () {
+      if (!chosen) { var e = new Error('바꿀 차례를 골라 주세요.'); throw e; }
+      return write('work.swap', { id: t.id, otherId: chosen.id, 'with': chosen.people[0] }).then(function (r) { toast(r.to + '님에게 바꾸기를 요청했어요'); refresh('quiet'); });
+    }, '요청');
+  }
+  function cancelSwap(sw) {
+    ask('바꾸기 요청을 취소할까요?', sw['with'] + '님이 아직 답하지 않았어요.', '요청 취소', true).then(function (yes) {
+      if (!yes) return;
+      write('work.swapAnswer', { id: sw.id, answer: 'cancel' }).then(function () { toast('취소했어요'); refresh('quiet'); }, failed);
+    });
   }
   /** 요청하기: a 92% compose sheet — 취소 · 업무 요청 · 보내기; 업무 dropdown, receivers follow the 업무. */
   function requestSheet(works) {
@@ -1664,8 +1747,25 @@
       state.guides = w.onboardings || [];
       var toMe = (q.toMe || []).filter(function (x) { return !x.acked; }).concat((q.toMe || []).filter(function (x) { return x.acked; }).slice(0, 5));
       var fromMe = (q.fromMe || []).slice(0, 5);
-      var mine = myWorkList(duties, toMe, [], 'work');
-      var out = [sectionHeader('내 일', mine.left ? mine.left + '개 남음' : null), mine.node];
+      var mine = myWorkList(duties, toMe, [], 'work', w.swaps);
+      var out = [];
+      // 처음이라면 / 이어 하기: my 업무 with onboarding, one tap away at the top
+      var myGuides = state.guides.filter(function (g) {
+        if (!g.steps.length) return false;
+        if (g.filled > 0) return g.mine || duties.some(function (t) { return t.projectId === g.id; });
+        var open = duties.some(function (t) { return t.projectId === g.id && !t.done && !t.overdue && (t.unit !== 'asneeded' || t.state === 'mine'); });
+        return open || (g.kind === 'owner' && g.mine && !g.last);
+      });
+      if (myGuides.length) out.push(el('div.gd-top', list(myGuides.map(function (g) {
+        var turn = duties.filter(function (t) { return t.projectId === g.id && !t.overdue; })[0] || null;
+        var going = g.filled > 0;
+        return row({ icon: 'check', color: going ? '#ff9500' : '#5856d6', title: (going ? '이어 하기 · ' : '처음이라면 · ') + g.name,
+          sub: going ? '함께 ' + g.filled + '/' + g.total + ' 체크했어요' : '온보딩 ' + g.steps.length + '단계부터 보고 시작해요',
+          onclick: function () { guideSheet(g, turn); } });
+      }))));
+      out.push(sectionHeader('내 일', mine.left ? mine.left + '개 남음' : null), mine.node);
+      var sent = arr(w.swaps).filter(function (x) { return !x.toMe && x.state !== '요청'; });
+      if (sent.length) out.push(footnote(sent.map(function (x) { return x.project + ' 차례 바꾸기: ' + x.to + '님이 ' + x.state + '했어요'; }).join(' · ')));
       arr(w.sprints).forEach(function (sp) {
         out.push(sectionHeader('스프린트 · ' + (sp.project ? sp.project + ' ' : '') + sp.no, sprintDue(sp)));
         out.push(sprintGroup(sp));
@@ -1673,7 +1773,7 @@
       out.push(sectionHeader('내가 보낸 요청'));
       out.push(fromMe.length ? el('ul.rq-list', fromMe.map(askRow)) : el('p.empty-note.sm', '보낸 요청이 없어요.'));
       if (state.guides.length) out.push(el('div.gd-entry', list([row({ title: '업무 온보딩', detail: state.guides.length + '개', onclick: function () { go('guides'); } })])));
-      out.push(footnote('당번 순서와 주기, 스프린트와 목표는 데스크톱 앱 업무 탭에서 바꿔요.'));
+      out.push(footnote('당번 순서와 주기, 스프린트와 목표는 데스크톱 앱 업무 탭에서 바꿔요. 내 차례는 바꾸기로 다른 사람과 바꿀 수 있어요(상대가 수락하면 바뀜).'));
       return out;
     });
   }
@@ -1682,7 +1782,17 @@
   function labScreen() {
     load(largeTitle('연구실'), function () { return cached('home'); }, function (r) {
       var n = r.notices || {}, o = r.orders || {};
-      return [list([
+      // 2026-12-10: 연구실 오늘 left the tap result; managers find it here, one row on top
+      var top = [];
+      if (r.manager && r.lab) {
+        var at = r.lab.attendance || {}, od = r.lab.orders || {};
+        top.push(list([row({ icon: 'grid', color: '#636366', title: '연구실 오늘',
+          sub: [at.error ? '' : '출근 ' + (at.present || 0) + '/' + (at.total || 0), arr(at.late).length ? '지각 ' + at.late.length : '',
+            od.count ? '주문 요청 ' + od.count : '', arr(r.lab.overdue).length ? '안 끝난 당번 ' + r.lab.overdue.length : ''].filter(Boolean).join(' · '),
+          trail: el('span.pill.blue', '매니저'), onclick: function () { go('today'); } })]));
+      }
+      return top.concat([list([
+        row({ icon: 'box', color: '#30b0c7', title: '재고 찾기', sub: '공용 재고와 내 개인 품목', onclick: function () { go('stock'); } }),
         row({ icon: 'mega', color: '#ff375f', title: '공지사항', trail: n.unread ? el('span.hig-badge', String(n.unread)) : null, onclick: function () { go('notices'); } }),
         r.orders3 && !r.orders3.error
           ? row({ icon: 'cart', color: '#ff9500', title: '주문 요청', onclick: function () { go('orders/lanes'); },
@@ -1690,7 +1800,7 @@
           : row({ icon: 'cart', color: '#ff9500', title: '주문 요청', detail: o.handle ? '처리할 것 ' + o.handle : (o.mine ? '내 요청 ' + o.mine : ''), onclick: function () { go('orders'); } }),
         row({ icon: 'won', color: '#34c759', title: '예산', onclick: function () { go('budget'); } })]),
         sectionHeader('최근 공지'),
-        (n.latest || []).length ? list(n.latest.map(noticeRow)) : el('p.empty-note', '공지가 없어요.')];
+        (n.latest || []).length ? list(n.latest.map(noticeRow)) : el('p.empty-note', '공지가 없어요.')]);
     });
   }
   function noticeRow(x) {
@@ -1961,6 +2071,87 @@
     }
   }
 
+  // ---------- 재고 찾기 (2026-12-10): read-only, common + my personal items, from the desktop app's index ----------
+  var stockView = { q: '' };
+  function stockScreen() {
+    var input = el('input.hig-input.stock-q', { type: 'search', placeholder: '품목, Cat#, 위치로 찾기', value: stockView.q, 'aria-label': '재고 찾기', enterkeyhint: 'search' });
+    var holder = el('div');
+    var timer = null, seq = 0;
+    function run() {
+      var q = input.value.trim(), my = ++seq;
+      stockView.q = q;
+      holder.replaceChildren(spinner());
+      api('stock.search', { q: q }).then(function (r) {
+        if (my !== seq) return;
+        holder.replaceChildren.apply(holder, stockResult(r, q));
+      }, function (e) { if (my === seq) holder.replaceChildren(el('p.empty-note', e.message)); });
+    }
+    input.addEventListener('input', function () { clearTimeout(timer); timer = setTimeout(run, 350); });
+    screen([navbar('재고 찾기', backButton('lab')), el('div.m.stock-bar', input), holder]);
+    run();
+  }
+  function stockResult(r, q) {
+    if (!r.ready) return [el('p.empty-note', '아직 재고 목록이 없어요.'), footnote('데스크톱 앱이 재고 파일을 읽을 때 웹앱용 목록을 만들어요. 랩장 맥에서 앱을 한 번 열어 주세요.')];
+    var out = [sectionHeader(q ? '찾은 품목' : '부족하거나 떨어진 것', r.total ? r.total + '개' : null)];
+    if (!r.items.length) out.push(el('p.empty-note.sm', q ? '‘' + q + '’에 맞는 품목이 없어요.' : '부족한 품목이 없어요.'));
+    else out.push(list(r.items.map(function (x) {
+      var qty = x.out ? status('error', '떨어짐', true) : x.low ? status('warning', '부족 · ' + x.qty + (x.unit || ''), true) : el('span.hig-list__detail.num', (x.qty || '–') + (x.unit || ''));
+      return row({ title: x.name, sub: [x.scope === 'personal' ? '내 개인' : '공용', x.file, x.location, x.cat].filter(Boolean).join(' · '),
+        detail: qty, onclick: function () { stockSheet(x); } });
+    })));
+    out.push(footnote((r.made ? hm(r.made) ? shortDay(r.made.slice(0, 10)) + ' ' + hm(r.made) + ' 기준 · ' : '' : '') + '수량을 바꾸는 건 데스크톱 앱에서 해요. 다른 사람의 개인 품목은 보이지 않아요.'));
+    return out;
+  }
+  function stockSheet(x) {
+    var body = el('div', list([row({ title: '구분', detail: x.scope === 'personal' ? '내 개인 품목' : '공용' }),
+      row({ title: '파일', detail: x.file || '–' }), row({ title: '위치', detail: x.location || '–' }),
+      row({ title: '수량', detail: (x.qty || '–') + (x.unit || '') + (x.out ? ' · 떨어짐' : x.low ? ' · 부족' : '') }),
+      x.maker || x.cat ? row({ title: '제조사 · Cat#', detail: [x.maker, x.cat].filter(Boolean).join(' · ') }) : null]),
+      footnote('주문 요청하기를 누르면 품목 이름과 Cat#가 채워진 새 주문 요청이 열려요.'));
+    var sh = sheet(x.name, body, function () {
+      sh.close();
+      newOrder({ item: x.name, company: x.maker, catalog: x.cat, category: x.scope === 'common' ? x.file : '' });
+      return false;
+    }, '주문 요청하기');
+  }
+  // ---------- 휴가 넣기 (2026-12-10): an all-day 휴가 event in the lab calendar, the same as the desktop app ----------
+  function leaveSheet() {
+    var t = todayYmd();
+    var kind = 'full';
+    var from = el('input.hig-input', { type: 'date', value: t, min: addDays(t, -7) });
+    var to = el('input.hig-input', { type: 'date', value: t, min: addDays(t, -7) });
+    var toRow = formRow('끝나는 날', to);
+    var seg = segmented([['full', '연차'], ['am', '오전 반차'], ['pm', '오후 반차']], kind, function (k) {
+      kind = k; seg.mark(k); toRow.style.display = k === 'full' ? '' : 'none';
+    });
+    from.addEventListener('change', function () { if (to.value < from.value) to.value = from.value; });
+    var memo = el('input.hig-input', { maxlength: 200, placeholder: '선택' });
+    var mineBox = el('div', spinner());
+    var form = el('form.hig-form.regf', { onsubmit: function (ev) { ev.preventDefault(); } },
+      el('div.m', seg), formRow('시작하는 날', from), toRow, formRow('메모', memo), sectionHeader('다가오는 내 휴가'), mineBox,
+      footnote('연구실 캘린더에 내 휴가로 들어가요. 데스크톱 앱 일정·출퇴근 기록에도 같이 보여요.'));
+    var sh = sheet('휴가 넣기', form, function () {
+      return write('leave.create', { from: from.value, to: kind === 'full' ? to.value : from.value, kind: kind, memo: memo.value.trim() }).then(function (r) {
+        toast(r.title + ' · ' + (r.from === r.to ? md(r.from) : dutyRange(r.from, r.to)) + ' 넣었어요');
+        dropSaved(['home', 'schedule.']);
+        refresh('quiet');
+      });
+    }, '넣기');
+    api('leave.list').then(function (r) {
+      mineBox.replaceChildren(r.leaves.length ? list(r.leaves.map(function (l) {
+        return row({ title: l.title, sub: l.from === l.to ? shortDay(l.from) : rangeText(l.from, l.to), rich: false,
+          trail: smallButton('지우기', 'gray', function (btn) {
+            ask(l.title + ' 지울까요?', (l.from === l.to ? shortDay(l.from) : rangeText(l.from, l.to)) + ' · 연구실 캘린더에서 빠져요.', '지우기', true).then(function (yes) {
+              if (!yes) return;
+              btn.disabled = true;
+              write('leave.cancel', { id: l.id }).then(function () { toast('지웠어요'); sh.close(); dropSaved(['home', 'schedule.']); refresh('quiet'); },
+                function (e) { btn.disabled = false; failed(e); });
+            });
+          }) });
+      })) : el('p.empty-note.sm', '다가오는 내 휴가가 없어요.'));
+    }, function (e) { mineBox.replaceChildren(el('p.empty-note.sm', e.message)); });
+  }
+
   var orderView = { filter: '' };
   var homeLane = { pick: '' };
   var STATE_KIND = { '요청': 'info', '주문함': 'warning', '입고됨': 'success', '취소': 'neutral' };
@@ -2044,13 +2235,20 @@
         } }, icon('trash'), '요청 취소…')) : null];
     });
   }
-  function orderSheet(o, meta) {
+  /** ＋ 요청하기 from anywhere (요약 주문, 재고 찾기): the categories come from the order list. */
+  function newOrder(prefill) {
+    var go1 = function (meta) { orderSheet(null, meta, prefill); };
+    if (state.orderMeta) return go1(state.orderMeta);
+    cached('order.list').then(function (r) { state.orderMeta = r; go1(r); }, function () { go1(null); });
+  }
+  function orderSheet(o, meta, prefill) {
     meta = meta || { categories: [] };
+    var pf = prefill || {};
     function field(v, opts) { return el('input.hig-input', Object.assign({ value: v || '' }, opts || {})); }
-    var item = field(o && o.item, { maxlength: 300, placeholder: '필수' }), company = field(o && o.company), catalog = field(o && o.catalog);
+    var item = field(o ? o.item : pf.item, { maxlength: 300, placeholder: '필수' }), company = field(o ? o.company : pf.company), catalog = field(o ? o.catalog : pf.catalog);
     var qty = field(o ? o.qty : '1', { inputmode: 'numeric' }), price = field(o && o.price, { inputmode: 'numeric', placeholder: '예: 32000' });
     var link = field(o && o.link, { type: 'url', placeholder: 'https://' });
-    var cat = select([['', '선택 안 함']].concat(meta.categories.map(function (c) { return [c.name, c.name + (c.owner ? ' · ' + c.owner : '')]; })), o ? o.category : '');
+    var cat = select([['', '선택 안 함']].concat(meta.categories.map(function (c) { return [c.name, c.name + (c.owner ? ' · ' + c.owner : '')]; })), o ? o.category : (pf.category || ''));
     var note = el('textarea.hig-input.ta', { style: 'min-height:90px' }); note.value = o ? o.note : '';
     var notify = el('input.hig-switch', { type: 'checkbox', 'aria-label': '상태 알림', checked: o ? o.notify : true });
     var form = el('form.hig-form.regf', { onsubmit: function (ev) { ev.preventDefault(); } },
@@ -2146,6 +2344,10 @@
       case 'work': return workScreen();
       case 'guides': return guidesScreen();
       case 'lab': return labScreen();
+      case 'stock': return stockScreen();
+      case 'today': return load(navbar('연구실 오늘', backButton('lab')), function () { return cached('home'); }, function (r) {
+        return r.manager && r.lab ? labView(r.lab).slice(1) : [el('p.empty-note', '매니저만 보는 화면이에요.')];
+      });
       case 'notices': return noticesScreen();
       case 'notice': return noticeScreen(p[1]);
       case 'orders': return ordersScreen(p[1]);
