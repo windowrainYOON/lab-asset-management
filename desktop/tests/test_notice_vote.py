@@ -156,3 +156,55 @@ def test_reader_view_votes(tmp_path, monkeypatch):
     assert not page.poll_area.isVisibleTo(page)
     page.poll_check.setChecked(True)
     assert page.poll_area.isVisibleTo(page) and page.opt_rows.count() == 2
+
+
+# ---- a Google Sheet in the web app's order (2026-12-15: votes landed on other notices' rows) ----
+def _sheet_board(rows):
+    import tempfile
+    from test_attendance import SheetsRemote
+    from app.core.notices import NoticeBoard
+    remote = SheetsRemote({"공지사항": rows})
+    board = NoticeBoard(remote, Path(tempfile.mkdtemp()), "fid")
+    board.load()
+    return remote, board
+
+
+def _fresh(remote):
+    import tempfile
+    from app.core.notices import NoticeBoard
+    b = NoticeBoard(remote, Path(tempfile.mkdtemp()), "fid")
+    b.load()
+    return {n.id: n for n in b.notices}
+
+
+def test_vote_on_a_sheet_in_server_order_stays_on_its_row():
+    head = ["ID", "날짜", "제목", "내용", "작성자", "중요", "열람", "투표", "투표 결과", "투표 참여"]
+    remote, board = _sheet_board([head,
+                                  ["n1", "2026-12-01 09:00", "old", "b", "A", "", "A", "", "", ""],
+                                  ["n2", "2026-12-05 09:00", "mid", "b", "B", "★", "B", "", "", ""],
+                                  ["n3", "2026-12-09 09:00", "poll", "b", "C", "", "C", "공개 · 하나만 | 가 | 나", "", ""]])
+    board.vote("n3", "김민준", [0])
+    board.sync()
+    got = _fresh(remote)
+    assert got["n3"].poll.ballots == {"김민준": [0]} and "김민준" in got["n3"].readers
+    assert got["n1"].poll is None and got["n1"].readers == ["A"]
+    assert got["n2"].poll is None and got["n2"].readers == ["B"]
+    assert [r[0] for r in remote.tabs["공지사항"]["rows"]] == ["ID", "n1", "n2", "n3"]  # nothing moved
+
+
+def test_new_notice_goes_below_and_columns_stay_where_they_are():
+    from app.core.notices import Notice, Poll
+    head = ["ID", "제목", "날짜", "내용", "작성자", "중요", "열람", "메모", "투표", "투표 결과", "투표 참여"]
+    remote, board = _sheet_board([head,
+                                  ["n1", "old", "2026-12-01 09:00", "b", "A", "", "A", "손대지 마세요", "", "", ""],
+                                  ["n3", "poll", "2026-12-09 09:00", "b", "C", "", "C", "", "공개 · 하나만 | 가 | 나", "이서연=2", "이서연"]])
+    board.upsert(Notice("n9", "2026-12-10 09:00", "new", "x", "D", True, ["D"], Poll(["예", "아니오"])))
+    board.delete("n1")
+    board.sync()
+    rows = remote.tabs["공지사항"]["rows"]
+    assert rows[0][:len(head)] == head
+    assert rows[1][7] == "손대지 마세요" and not rows[1][0]  # the deleted row is emptied, a column we don't know kept
+    assert rows[2][0] == "n3" and rows[3][0] == "n9" and rows[3][1] == "new"
+    got = _fresh(remote)
+    assert got["n3"].poll.ballots == {"이서연": [1]} and got["n9"].poll.options == ["예", "아니오"]
+    assert "n1" not in got
