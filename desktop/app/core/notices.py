@@ -147,6 +147,10 @@ class Notice:
     pinned: bool = False
     readers: list[str] = field(default_factory=list)
     poll: Poll | None = None
+    # where the row sits in the sheet and the sheet's own columns (kept on write, so
+    # cell-by-cell writes to a Google Sheet land on this notice's row; 0 = not in the sheet yet)
+    row: int = field(default=0, compare=False, repr=False)
+    cols: list[str] = field(default_factory=list, compare=False, repr=False)
 
     def read_by(self, name: str) -> bool:
         return bool(name) and name in self.readers
@@ -170,12 +174,14 @@ def read_notices(path: Path) -> list[Notice]:
 
     out = []
     for r in rows[1:]:
-        if not any(r):
+        if not (get(r, "ID") or get(r, "제목") or get(r, "내용")):  # empty, or only notes in other columns
             continue
         out.append(Notice(get(r, "ID") or uuid.uuid4().hex[:8], get(r, "날짜"), get(r, "제목"), get(r, "내용"),
                           get(r, "작성자"), get(r, "중요").strip().lower() in ("o", "y", "yes", "true", "1", "중요", "★"),
                           split_names(get(r, "열람")),
                           Poll.parse(get(r, "투표"), get(r, "투표 결과"), get(r, "투표 참여"))))
+    for n, i in zip(out, [i for i, r in enumerate(rows[1:], start=2) if get(r, "ID") or get(r, "제목") or get(r, "내용")]):
+        n.row, n.cols = i, head
     return sort_notices(out)
 
 
@@ -202,24 +208,54 @@ def _neg(text: str) -> str:
     return "".join(chr(0x10FFFF - ord(c)) for c in text)
 
 
+def notice_cells(n: Notice) -> dict[str, str]:
+    p = n.poll
+    vals = [n.id, n.date, n.title, n.body, n.author, "★" if n.pinned else "", ", ".join(n.readers),
+               p.spec_text() if p else "", p.ballots_text() if p else "", ", ".join(p.voters) if p else ""]
+    return dict(zip(HEADERS, vals))
+
+
 def write_notices(path: Path, notices: list[Notice]) -> None:
+    """Write the sheet keeping its own layout: every notice stays on the row it was read
+    from and every value under its own column header. Only then do the cell-by-cell writes
+    to a Google Sheet (synced_file) land on the right notice: the web app's server appends
+    new notices at the bottom, so the sheet is not in this app's display order. New notices
+    go below the last row; a deleted one leaves its row empty."""
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Font
 
+    cols = next((list(n.cols) for n in notices if n.cols), [])
+    while cols and not cols[-1]:
+        cols.pop()
+    cols += [h for h in HEADERS if h not in cols]
+    taken: dict[int, Notice] = {}
+    later = []
+    for n in notices:
+        if n.row >= 2 and n.row not in taken:
+            taken[n.row] = n
+        else:
+            later.append(n)
+    last = max(taken, default=1)
+    for n in sorted(later, key=lambda x: (x.date, x.id)):
+        last += 1
+        taken[last] = n
     wb = Workbook()
     ws = wb.active
     ws.title = "공지사항"
-    ws.append(HEADERS)
-    for c in ws[1]:
-        c.font = Font(bold=True)
-    for n in sort_notices(notices):
-        p = n.poll
-        ws.append([n.id, n.date, n.title, n.body, n.author, "★" if n.pinned else "", ", ".join(n.readers),
-                   p.spec_text() if p else "", p.ballots_text() if p else "", ", ".join(p.voters) if p else ""])
-    for col, width in zip("ABCDEFGHIJ", (10, 17, 40, 80, 12, 6, 30, 40, 30, 30)):
-        ws.column_dimensions[col].width = width
-    for row in ws.iter_rows(min_row=2):
-        row[3].alignment = Alignment(wrap_text=True, vertical="top")
+    for c, h in enumerate(cols, 1):
+        if h:
+            ws.cell(1, c, h).font = Font(bold=True)
+    at = {h: cols.index(h) + 1 for h in HEADERS}
+    for r, n in sorted(taken.items()):
+        for h, v in notice_cells(n).items():
+            if v not in ("", None):
+                ws.cell(r, at[h], v)
+    widths = dict(zip(HEADERS, (10, 17, 40, 80, 12, 6, 30, 40, 30, 30, 17, 30, 17)))
+    from openpyxl.utils import get_column_letter
+    for h, w in widths.items():
+        ws.column_dimensions[get_column_letter(at[h])].width = w
+    for r in range(2, ws.max_row + 1):
+        ws.cell(r, at["내용"]).alignment = Alignment(wrap_text=True, vertical="top")
     ws.freeze_panes = "A2"
     wb.save(path)
 
@@ -282,6 +318,7 @@ class NoticeBoard:
             old = next((n for n in ns if n.id == new.id), None)
             new.poll = merge_poll(old.poll if old else None, new.poll)
             if old is not None:
+                new.row, new.cols = old.row, old.cols
                 new.readers = list(dict.fromkeys(old.readers + new.readers))
             return [n for n in ns if n.id != new.id] + [new]
         return self._save(change)
