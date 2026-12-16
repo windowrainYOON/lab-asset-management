@@ -894,22 +894,36 @@ test('차례 바꾸기: ask → the other person accepts → the two turns trade
   assert.ok(h.as('가나다', { action: 'work.swapAnswer', id: r2.id, answer: 'cancel' }).ok);
   assert.strictEqual(h.as('라마바', { action: 'home' }).swaps.length, 0);
 });
-test('휴가 넣기: an all-day lab-calendar event the desktop app reads as 휴가; overlap refused; only mine removed', () => {
-  const h = fresh();
-  let r = h.as('가나다', { action: 'leave.create', from: '2026-11-16', to: '2026-11-17', kind: 'full', memo: '가족 행사' });
+test('휴가 넣기: written in my 출퇴근 cell (연차 on work days, 반차 keeps the clock-in); overlap refused; only mine removed', () => {
+  const h = fresh({ props: { DB_SHEET_ID: 'DBX', ALLOW_PLAIN_TAP: '1' } });
+  h.setNow('2026-11-13T08:55:00+09:00');
+  const cell = (d, c) => h.books.ATT.getSheetByName('2026-11').data[d][c];
+  let r = h.as('가나다', { action: 'leave.create', from: '2026-11-16', to: '2026-11-17', kind: 'full' });
   assert.ok(r.ok, JSON.stringify(r));
-  const ev = h.run('Calendar.Events.get("labcal", ' + JSON.stringify(r.id) + ')');
-  assert.deepStrictEqual([ev.summary, ev.start.date, ev.end.date], ['가나다 연차', '2026-11-16', '2026-11-18']);
-  const p = ev.extendedProperties.private;
-  assert.deepStrictEqual([p.am_kind, p.am_leave, p.am_assignee, p.am_assignee_name], ['leave', 'full', 'a@example.com', '가나다']);
+  assert.deepStrictEqual([cell(16, 2), cell(17, 2)], ['연차', '연차']);
   assert.strictEqual(h.as('가나다', { action: 'leave.create', from: '2026-11-17', kind: 'am' }).code, 'rule');   // overlaps
-  const am = h.as('가나다', { action: 'leave.create', from: '2026-11-19', to: '2026-11-25', kind: 'pm' });
-  assert.ok(am.ok && am.to === '2026-11-19' && am.title === '가나다 오후 반차', JSON.stringify(am));
-  assert.deepStrictEqual(h.as('가나다', { action: 'leave.list' }).leaves.map(l => l.from + ':' + l.kind), ['2026-11-16:full', '2026-11-19:pm']);
+  h.as('가나다', { action: 'tap' });                                       // 08:55 clock-in today
+  r = h.as('가나다', { action: 'leave.create', from: '2026-11-13', kind: 'pm' });
+  assert.ok(r.ok && r.to === '2026-11-13' && r.title === '가나다 오후 반차', JSON.stringify(r));
+  assert.strictEqual(cell(13, 2), '08:55–12:00 오후 반차');
+  h.as('가나다', { action: 'leave.create', from: '2026-11-18', kind: 'am' });
+  h.setNow('2026-11-18T13:10:00+09:00');
+  assert.strictEqual(h.as('가나다', { action: 'tap' }).result, '기록');   // 오전 반차: the afternoon tap is the clock-in
+  assert.strictEqual(cell(18, 2), '13:10 오전 반차');
+  h.setNow('2026-11-13T09:00:00+09:00');
+  assert.deepStrictEqual(h.as('가나다', { action: 'leave.list' }).leaves.map(l => l.from + ':' + l.kind),
+    ['2026-11-13:pm', '2026-11-16:full', '2026-11-17:full', '2026-11-18:am']);
   assert.strictEqual(h.as('라마바', { action: 'leave.list' }).leaves.length, 0);
-  assert.strictEqual(h.as('라마바', { action: 'leave.cancel', id: r.id }).code, 'rule');
-  assert.ok(h.as('가나다', { action: 'leave.cancel', id: r.id }).ok);
+  assert.strictEqual(h.as('라마바', { action: 'leave.cancel', id: '2026-11-16' }).code, 'gone');      // not in my cell
+  assert.ok(h.as('가나다', { action: 'leave.cancel', id: '2026-11-13' }).ok);
+  assert.strictEqual(cell(13, 2), '08:55');                                 // the clock-in stays
   assert.strictEqual(h.as('가나다', { action: 'leave.create', from: '2026-11-20', to: '2026-11-18' }).code, 'rule');
+  h.setNow('2026-11-30T20:00:00+09:00');                                  // stats count days up to today
+  const m = h.as('가나다', { action: 'attendance.month', ym: '2026-11' });
+  const st = m.stats['가나다'];
+  assert.deepStrictEqual([st.leave, st.halfday], [2, 1]);                  // 11/16·17 연차, 11/18 오전 반차
+  assert.strictEqual(m.days.find(d => d.date === '2026-11-18').cells['가나다'], '13:10 오전 반차');
+  assert.ok(!m.days.find(d => d.date === '2026-11-18').late['가나다']);    // never late
 });
 test('재고 찾기: common + my personal items from the desktop index; nobody else\'s; no index → ready false', () => {
   assert.deepStrictEqual(fresh().as('가나다', { action: 'stock.search', q: 'x' }).ready, false);

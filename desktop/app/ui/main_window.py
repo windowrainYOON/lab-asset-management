@@ -246,7 +246,6 @@ class MainWindow(QMainWindow):
         from .attendance_view import AttendancePage
         self.attendance_page = AttendancePage()
         self.attendance_page.create_requested.connect(self.create_attendance)
-        self.attendance_page.leave_requested.connect(self.new_leave)
         self.schedule_page.reservations = lambda: self.session.reservations if self.session else None
         self.schedule_page.open_reservation.connect(self.open_reservation)
         self.dashboard.notice_card.open_notices.connect(self.show_notices)
@@ -885,13 +884,6 @@ class MainWindow(QMainWindow):
         self.current_category = None
         self.sidebar.set_nav("schedule")
         self.stack.setCurrentWidget(self.schedule_page)
-
-    def new_leave(self) -> None:
-        """출퇴근 기록 › 휴가 넣기…: 일정 opens with a new 휴가 for me (a shared Mac asks who first)."""
-        if not people.me():
-            self.choose_user()
-        self.show_schedule()
-        self.schedule_page.new_leave(people.me() or "")
 
     def show_notices(self) -> None:
         self.current_category = None

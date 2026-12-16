@@ -15,7 +15,7 @@ from PySide6.QtCore import QRectF, Qt, QThread, QTime, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView, QComboBox, QDialog, QDialogButtonBox, QFrame, QGridLayout, QHBoxLayout, QHeaderView,
-    QLabel, QMessageBox, QPushButton, QScrollArea, QSpinBox, QStyledItemDelegate, QTableWidget,
+    QCheckBox, QLabel, QLineEdit, QMessageBox, QPushButton, QScrollArea, QSpinBox, QStyledItemDelegate, QTableWidget,
     QTableWidgetItem, QTimeEdit, QVBoxLayout, QWidget,
 )
 
@@ -32,6 +32,9 @@ VALUE_ROLE = Qt.UserRole + 2  # time | text | None
 DATE_ROLE = Qt.UserRole + 3
 OUT_ROLE = Qt.UserRole + 4    # clock-out time | None
 STATUS_ROLE = Qt.UserRole + 5  # att.day_status(): late | excused | ontime | text | none
+LEAVEKIND_ROLE = Qt.UserRole + 8  # 'full' | 'am' | 'pm' written in the cell
+PENDING_ROLE = Qt.UserRole + 9  # changed here, not sent yet (next sync)
+NOTE_ROLE = Qt.UserRole + 7   # the cell's note: a manager fixed it in the app
 LEAVE_ROLE = Qt.UserRole + 6  # True: this day's clock-out was a late leave (next day excused)
 
 
@@ -132,7 +135,7 @@ class CellDelegate(QStyledItemDelegate):
         st = index.data(STATUS_ROLE) or ""
         if st in ("leave", "halfday"):
             # 휴가 from the calendar: a purple pill (연차 = 휴가, 오전 반차 = 출근, never late)
-            word = "휴가" if st == "leave" else "오전 반차"
+            word = "연차" if st == "leave" else "오전 반차"
             text = f"{v.strftime('%H:%M')} · {word}" if isinstance(v, time) and st == "halfday" else word
             p.setFont(f)
             w = p.fontMetrics().horizontalAdvance(text) + 14
@@ -150,6 +153,9 @@ class CellDelegate(QStyledItemDelegate):
             p.setFont(f)
             w = p.fontMetrics().horizontalAdvance(text) + 14
             out_text = ("– " + out.strftime("%H:%M")) if isinstance(out, time) else ""
+            pm = index.data(LEAVEKIND_ROLE) == "pm"
+            if pm:
+                out_text = "오후 반차"  # the clock-out is noon by rule
             fs = QFont(f)
             fs.setBold(False)
             fs.setPointSizeF(max(8.0, f.pointSizeF() - 1.5))
@@ -168,7 +174,8 @@ class CellDelegate(QStyledItemDelegate):
             p.drawText(pill, Qt.AlignCenter, text)
             if out_text:
                 p.setFont(fs)
-                p.setPen(tokens.text("indigo" if index.data(LEAVE_ROLE) else "label-secondary", "region-box"))
+                p.setPen(tokens.text("purple" if pm else "indigo" if index.data(LEAVE_ROLE) else "label-secondary",
+                                     "region-box"))
                 p.drawText(QRectF(pill.right() + 4, r.top(), ow, r.height()), Qt.AlignVCenter | Qt.AlignLeft, out_text)
         elif v:
             text = str(v)
@@ -185,6 +192,10 @@ class CellDelegate(QStyledItemDelegate):
             p.setPen(tokens.text("label-tertiary", "region-box") if tokens.raw("label-tertiary") else
                      tokens.text("label-secondary", "region-box"))
             p.drawText(r, Qt.AlignCenter, "—")
+        if index.data(NOTE_ROLE) or index.data(PENDING_ROLE):  # fixed in the app: a dot at the top-end
+            p.setPen(Qt.NoPen)                                 # (gray while it waits for the next sync)
+            p.setBrush(tokens.color("label-tertiary" if index.data(PENDING_ROLE) else "accent"))
+            p.drawEllipse(QRectF(r.right() - 9, r.top() + 4, 5, 5))
         if selected:
             w = 62
             box = QRectF(r.center().x() - w / 2, r.center().y() - 13, w, 26)
@@ -251,7 +262,7 @@ class AttendanceInspector(QScrollArea):
         self.late_holder = QWidget()
         self.late_holder.setLayout(self.late_group)
         self.lay.addWidget(self.late_holder)
-        hint = QLabel("기록은 출입문 태그(웹앱)로만 남습니다. 퇴근은 찍은 사람만 보입니다. 이 앱에서는 열람만 됩니다.")
+        hint = QLabel("기록은 출입문 태그(웹앱)로만 남습니다. 퇴근은 찍은 사람만 보입니다. 이 앱에서는 휴가를 넣고, 매니저는 칸을 고칠 수 있습니다(오른쪽 클릭).")
         hint.setObjectName("muted")
         hint.setWordWrap(True)
         self.lay.addWidget(hint)
@@ -392,7 +403,7 @@ class AttendanceSettingsDialog(QDialog):
         lay.addWidget(inset_title("기록 시트"))
         g2 = InsetGroup()
         for label, value in (("위치", location), ("현재 시트", f"{month} · 구성원 {people}명"),
-                             ("이 앱에서의 권한", "열람만")):
+                             ("이 앱에서의 권한", "매니저는 칸을 두 번 눌러 고치기")):
             v = QLabel(value)
             v.setObjectName("muted")
             g2.add_row(label, v)
@@ -431,9 +442,173 @@ class AttendanceSettingsDialog(QDialog):
         self.accept()
 
 
+class AttendanceEditDialog(QDialog):
+    """A manager's fix of one 출퇴근 cell: times, 휴가 · 출장, or a word; or clear it.
+    Written to the sheet with a note (who, when, the old value)."""
+
+    MODES = (("time", "시각"), ("연차", "연차"), ("출장", "출장"), ("text", "직접 쓰기"))
+
+    def __init__(self, store: att.AttendanceStore, key: str, d: date, person: str, editor: str, parent=None):
+        super().__init__(parent)
+        self.store, self.key, self.d, self.person, self.editor = store, key, d, person, editor
+        m = store.book.month(key)
+        v, out = m.get(d, person), m.outs.get(d, {}).get(person)
+        self.setWindowTitle("출퇴근 기록 고치기")
+        self.setMinimumWidth(380)
+        lay = QVBoxLayout(self)
+        lay.setSpacing(tokens.space("space-3"))
+        head = QLabel(f"{person} · {_day_label(d)}")
+        head.setObjectName("sectionTitle")
+        lay.addWidget(head)
+        now = att.shown_text(m, d, person)
+        sub = QLabel(f"지금 시트 값: {now or '비어 있음'}" + (" (퇴근 기록 없음)" if isinstance(v, time) and out is None else ""))
+        sub.setObjectName("muted")
+        lay.addWidget(sub)
+        note = m.notes.get((d, person), "")
+        if note:
+            past = QLabel(note)
+            past.setObjectName("muted")
+            past.setWordWrap(True)
+            lay.addWidget(past)
+        self.kind = m.leaves.get((d, person), "")  # 오전 / 오후 반차 stays on a fixed time
+        self.mode = "time" if isinstance(v, time) or not v else ("text" if v not in ("연차", "출장") else v)
+        self.seg = Segmented(list(self.MODES))
+        self.seg.set_current(self.mode)
+        self.seg.changed.connect(self._mode)
+        lay.addWidget(self.seg, 0, Qt.AlignLeft)
+        g = InsetGroup()
+        self.t_in = QTimeEdit(QTime(v.hour, v.minute) if isinstance(v, time) else QTime(9, 0))
+        self.t_in.setDisplayFormat("HH:mm")
+        self.has_out = QCheckBox("퇴근")
+        self.has_out.setChecked(out is not None)
+        self.t_out = QTimeEdit(QTime(out.hour, out.minute) if out is not None else QTime(18, 0))
+        self.t_out.setDisplayFormat("HH:mm")
+        outs = QWidget()
+        ol = QHBoxLayout(outs)
+        ol.setContentsMargins(0, 0, 0, 0)
+        ol.addWidget(self.has_out)
+        ol.addWidget(self.t_out)
+        ol.addStretch(1)
+        self.has_out.toggled.connect(self.t_out.setVisible)  # 꺼진 체크박스는 세부 설정을 숨김
+        self.t_out.setVisible(out is not None)
+        g.add_row("출근", self.t_in)
+        g.add_row("퇴근 기록", outs)
+        lay.addWidget(g)
+        self.g_time = g
+        self.word = QLineEdit(str(v) if v and not isinstance(v, time) and v not in ("연차", "출장") else "")
+        self.word.setPlaceholderText("예: 교육, 재택")
+        self.g_word = InsetGroup()  # its own group: no stray separator when the times are hidden
+        self.g_word.add_row("글자", self.word)
+        lay.addWidget(self.g_word)
+        self.hint = QLabel("퇴근이 출근보다 이르면 다음 날 새벽으로 셉니다 (예: 09:30–01:30).")
+        self.hint.setObjectName("muted")
+        self.hint.setWordWrap(True)
+        lay.addWidget(self.hint)
+        btns = QHBoxLayout()
+        self.del_btn = QPushButton()
+        self.del_btn.setObjectName("destructive")
+        icons.set_icon(self.del_btn, "trash", "기록 지우기")
+        self.del_btn.clicked.connect(lambda: self._save(""))
+        self.del_btn.setEnabled(bool(now))
+        btns.addWidget(self.del_btn)  # destructive leads, apart from the safe actions
+        btns.addStretch(1)
+        cancel = QPushButton("취소")
+        cancel.clicked.connect(self.reject)
+        ok = QPushButton("저장")
+        ok.setObjectName("primary")
+        ok.setDefault(True)
+        ok.clicked.connect(lambda: self._save(self.text()))
+        btns.addWidget(cancel)
+        btns.addWidget(ok)
+        lay.addLayout(btns)
+        self._mode(self.mode)
+
+    def _mode(self, mode: str) -> None:
+        self.mode = mode
+        self.g_time.setVisible(mode == "time")
+        self.hint.setVisible(mode == "time")
+        self.g_word.setVisible(mode == "text")
+        self.adjustSize()
+
+    def text(self) -> str:
+        if self.mode == "time":
+            t = self.t_in.time()
+            o = self.t_out.time() if self.has_out.isChecked() else None
+            text = att.cell_text(time(t.hour(), t.minute()), time(o.hour(), o.minute()) if o else None)
+            return f"{text} {att.LEAVE_WORDS[self.kind]}" if self.kind in ("am", "pm") else text
+        return self.word.text().strip() if self.mode == "text" else self.mode
+
+    def _save(self, text: str) -> None:
+        try:
+            self.store.save_cell(self.key, self.d, self.person, text, self.editor)
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "출퇴근 기록", f"고치지 못했습니다.\n{exc}")
+            return
+        self.accept()
+
+
+class LeaveDialog(QDialog):
+    """휴가 넣기: who (a manager picks), 연차 · 오전 반차 · 오후 반차, the day (연차: from – to)."""
+
+    def __init__(self, names: list[str], who: str, parent=None):
+        super().__init__(parent)
+        from PySide6.QtCore import QDate
+        from PySide6.QtWidgets import QDateEdit
+        self.setWindowTitle("휴가 넣기")
+        self.setMinimumWidth(360)
+        lay = QVBoxLayout(self)
+        lay.setSpacing(tokens.space("space-3"))
+        self.kind = "full"
+        self.seg = Segmented(list(att.LEAVE_WORDS.items()))
+        self.seg.set_current("full")
+        self.seg.changed.connect(self._kind)
+        lay.addWidget(self.seg, 0, Qt.AlignLeft)
+        g = InsetGroup()
+        self.who = QComboBox()
+        self.who.addItems(names)
+        self.who.setCurrentText(who)
+        self.who.setEnabled(len(names) > 1)
+        g.add_row("사람", self.who)
+        self.start = QDateEdit(QDate.currentDate())
+        self.end = QDateEdit(QDate.currentDate())
+        for e in (self.start, self.end):
+            e.setCalendarPopup(True)
+            e.setDisplayFormat("yyyy-MM-dd")
+        self.start.dateChanged.connect(lambda q: self.end.setDate(max(self.end.date(), q)))
+        g.add_row("날짜", self.start)
+        self.end_row = g.add_row("끝나는 날", self.end)
+        lay.addWidget(g)
+        hint = QLabel("출퇴근 기록표의 칸에 씁니다. 그날 출근 기록은 지우지 않고, 오후 반차는 퇴근을 12:00으로 씁니다. "
+                      "근무 요일이 아닌 날과 공휴일은 건너뜁니다.")
+        hint.setObjectName("muted")
+        hint.setWordWrap(True)
+        lay.addWidget(hint)
+        bb = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Save).setText("넣기")
+        bb.button(QDialogButtonBox.Cancel).setText("취소")
+        bb.accepted.connect(self._ok)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+
+    def _kind(self, kind: str) -> None:
+        self.kind = kind
+        self.end_row.setVisible(kind == "full")
+        self.adjustSize()
+
+    def value(self) -> tuple[str, str, list[date]]:
+        a = self.start.date().toPython()
+        b = self.end.date().toPython() if self.kind == "full" else a
+        return self.who.currentText(), self.kind, [a + timedelta(days=i) for i in range((b - a).days + 1)]
+
+    def _ok(self) -> None:
+        if len(self.value()[2]) > 31:
+            QMessageBox.warning(self, "휴가 넣기", "한 번에 31일까지 넣을 수 있습니다.")
+            return
+        self.accept()
+
+
 class AttendancePage(QWidget):
     create_requested = Signal()  # no 출퇴근 기록 sheet yet: the window makes one
-    leave_requested = Signal()   # ‘휴가 넣기…’: a 휴가 event for me in 일정 (2026-12-10, persona paths)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -459,15 +634,15 @@ class AttendancePage(QWidget):
         root.setContentsMargins(m, m, m, m)  # the canvas top: PageHeader at the window margin
         root.setSpacing(tokens.space("space-2"))
         self.header = PageHeader("출퇴근 기록")
-        self.header.title.setToolTip("열람 전용: 기록은 출퇴근 웹앱에서만 남기고 고칠 수 있습니다")
+        self.header.title.setToolTip("기록은 출퇴근 웹앱(태그)으로 남깁니다. 오른쪽 클릭: 휴가 넣기, 매니저는 수정")
         head = self.header.actions
         self.open_btn = icons.set_icon(QPushButton(), "square.and.arrow.up", "Google 시트에서 열기")
         self.open_btn.clicked.connect(self._open_sheet)
         self.settings_btn = icons.set_icon(QPushButton(), "gearshape", "출퇴근 설정")
         self.settings_btn.clicked.connect(self.edit_settings)
         self.leave_btn = QPushButton("휴가 넣기…")
-        self.leave_btn.setToolTip("일정에 내 휴가(연차 · 반차)를 넣습니다. 출퇴근 계산에 바로 반영돼요.")
-        self.leave_btn.clicked.connect(self.leave_requested.emit)
+        self.leave_btn.setToolTip("출퇴근 기록표에 연차 · 반차를 넣습니다. 계산에 바로 반영돼요.")
+        self.leave_btn.clicked.connect(self.new_leave)
         head.addWidget(self.leave_btn)
         head.addWidget(glass_capsule(self.open_btn, self.settings_btn))
         root.addWidget(self.header)
@@ -530,6 +705,9 @@ class AttendancePage(QWidget):
         self.table.horizontalHeader().sectionClicked.connect(self._header_clicked)
         self.table.setItemDelegate(CellDelegate(self))
         self.table.cellClicked.connect(self._cell_clicked)
+        # right-click: managers fix any cell, everyone puts 휴가 in their own (2026-12-16)
+        self.table.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(self._cell_menu)
         cl.addWidget(self.table, 1)
         self.empty = EmptyState("alarm", "출퇴근 기록 시트가 없습니다", "", "시트 만들기")
         self.empty_text = self.empty.text
@@ -574,6 +752,80 @@ class AttendancePage(QWidget):
         if not user or user == people.SHARED_USER or people.member(members, user) is None:
             return ""
         return "" if people.is_manager(members, user) else user
+
+    def can_edit(self) -> bool:
+        """Only a manager fixes records (a shared Mac sees everyone but does not edit)."""
+        from ..core import people
+        user = people.current_user()
+        members = self.project.members() if self.project is not None else []
+        return bool(self.store and self.store.file_id and user and people.is_manager(members, user))
+
+    def can_leave(self, person: str) -> bool:
+        """휴가 넣기 for `person`: a manager for anyone, a member for themself."""
+        from ..core import people
+        return bool(self.store and self.store.file_id) and (self.can_edit() or person == people.me())
+
+    def _cell_menu(self, pos) -> None:
+        from PySide6.QtWidgets import QMenu
+        it = self.table.itemAt(pos)
+        if it is None or it.column() == 0 or it.data(KIND_ROLE) != "day":
+            return
+        d, person = it.data(DATE_ROLE), self.col_person(it.column())
+        if not self.can_leave(person):
+            return
+        menu = QMenu(self)
+        if self.can_edit():
+            menu.addAction("수정하기…", lambda: self._edit_cell(d, person))
+        sub = menu.addMenu("휴가 넣기")
+        for kind, word in att.LEAVE_WORDS.items():
+            sub.addAction(word, lambda k=kind: self.put_leave(person, [d], k))
+        if self.can_edit():
+            menu.addSeparator()
+            clear = menu.addAction("기록 지우기", lambda: self._write([(self.month_key, d, person, "")]))
+            clear.setEnabled(bool(att.shown_text(self.month(), d, person)))
+        menu.exec(self.table.viewport().mapToGlobal(pos))
+
+    def _edit_cell(self, d: date, person: str) -> None:
+        from ..core import people
+        dlg = AttendanceEditDialog(self.store, self.month_key, d, person, people.current_user(), self)
+        if dlg.exec() == QDialog.Accepted:
+            self.refresh()
+
+    def put_leave(self, person: str, days: list[date], kind: str) -> bool:
+        """연차 / 오전 반차 / 오후 반차 into the sheet; a day's clock-in stays (오후 반차: out = 12:00)."""
+        cells = []
+        for d in days:
+            m = self.store.book.month(att.month_key(d)) if self.store else None
+            v = m.get(d, person) if m is not None else None
+            cells.append((att.month_key(d), d, person, att.with_leave(v, kind)))
+        return self._write(cells)
+
+    def _write(self, cells) -> bool:
+        """Shown at once; the next sync (2 min) sends it to the sheet."""
+        from ..core import people
+        try:
+            self.store.save_cells(cells, people.current_user())
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "출퇴근 기록", f"저장하지 못했습니다.\n{exc}")
+            return False
+        self.refresh()
+        return True
+
+    def new_leave(self) -> None:
+        """위쪽 ‘휴가 넣기…’: a member for themself, a manager for anyone (written into the sheet)."""
+        from ..core import people
+        m = self.month()
+        names = [p for p in (m.people if m else []) if self.can_leave(p)]
+        if not names:
+            QMessageBox.information(self, "휴가 넣기", "출퇴근 기록 시트에 내 열이 없거나, 사용자를 고르지 않았습니다.")
+            return
+        dlg = LeaveDialog(names, people.me() if people.me() in names else names[0], self)
+        if dlg.exec() != QDialog.Accepted:
+            return
+        person, kind, days = dlg.value()
+        s = self.settings()
+        days = [d for d in days if att.day_info(d, s, self.holidays, self.excluded).workday] or days[:1]
+        self.put_leave(person, days, kind)
 
     def visible_people(self, m: att.Month) -> list[str]:
         me = self.own_only()
@@ -641,6 +893,9 @@ class AttendancePage(QWidget):
 
     # ---- drawing -------------------------------------------------------------------------
     def refresh(self, fetch: bool = False) -> None:
+        if self.store is not None and self.store.dropped and self.isVisible():
+            lines, self.store.dropped = self.store.dropped, []
+            QMessageBox.information(self, "출퇴근 기록", "올리지 않은 변경이 있습니다.\n" + "\n".join(lines))
         if fetch:
             self._fetch_calendar(force=True)
         elif self.month_key in self._cal_cache:
@@ -767,8 +1022,9 @@ class AttendancePage(QWidget):
                 cell.setData(STATUS_ROLE, st)
                 cell.setData(OUT_ROLE, out)
                 cell.setData(LEAVE_ROLE, leave)
+                cell.setData(LEAVEKIND_ROLE, m.leaves.get((d, p), ""))
                 if st == "leave":
-                    tip = f"{p} · {_day_label(d)} · 휴가 (연차) · 출근일 계산에서 빠집니다"
+                    tip = f"{p} · {_day_label(d)} · 연차 · 출근일 계산에서 빠집니다"
                 elif st == "halfday":
                     tip = f"{p} · {_day_label(d)} · 오전 반차 · 출근으로 셉니다" + (
                         f" ({v.strftime('%H:%M')} 기록)" if isinstance(v, time) else "")
@@ -780,6 +1036,16 @@ class AttendancePage(QWidget):
                         tip += " · 늦은 퇴근" if leave else ""
                 else:
                     tip = f"{p} · {_day_label(d)} · {v or '기록 없음'}"
+                note = m.notes.get((d, p), "")
+                cell.setData(NOTE_ROLE, note)
+                waiting = self.store.is_pending(d, p) if self.store else False
+                cell.setData(PENDING_ROLE, waiting)
+                if waiting:
+                    tip += "\n이 Mac에 저장됨 · 다음 동기화(2분 안)에 시트로 올라갑니다"
+                elif note:
+                    tip += "\n" + note
+                if self.can_edit() or self.can_leave(p):
+                    tip += "\n오른쪽 클릭: 수정 · 휴가 넣기" if self.can_edit() else "\n오른쪽 클릭: 휴가 넣기"
                 cell.setToolTip(tip)
                 t.setItem(r, c, cell)
             t.setRowHeight(r, ROW_H)
