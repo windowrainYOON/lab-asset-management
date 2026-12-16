@@ -30,6 +30,7 @@ class ItemLine:
     owner_email: str = ""
     owner_name: str = ""
     request_qty: str = ""
+    kind: str = "공용"   # 개인 | 공용: from the list it came from (Personal Asset → 개인)
 
 
 def _company_field(project: Project, cid: int):
@@ -54,6 +55,7 @@ def item_line(project: Project, cat: Category, item: Item, cache: dict | None = 
         catalog=val("catalog"), quantity=val("quantity"),
         last_order=item.get(date_f.id) if date_f else "", location=val("location"),
         state=info.state, owner_email=owner.get("email", ""), owner_name=owner.get("name", ""),
+        kind="개인" if getattr(cat, "scope", "") == "personal" else "공용",
     )
 
 

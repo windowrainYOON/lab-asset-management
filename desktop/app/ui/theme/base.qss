@@ -1,7 +1,8 @@
 /* Apple HIG look, Desktop profile + macOS Liquid Glass style (data-style="tahoe",
-   components/MacOSStyle). Qt cannot blur what is behind a widget, so every glass layer is
-   drawn the way the design system's "Reduce transparency" fallback draws it: opaque
-   tokens, same shapes. Glass shapes go on functional layers only (toolbar capsules, the
+   components/MacOSStyle). Qt cannot blur what is behind a widget, so the faces here are
+   the design system's "Reduce transparency" fallback: opaque tokens, same shapes. On
+   macOS the window frame (ui/window_chrome.py, 설정 → 화면 모양) lays the real sidebar
+   material under the window and overrides the window base and the boxes with alpha. Glass shapes go on functional layers only (toolbar capsules, the
    sidebar panel, menus); content (tables, cards, charts) stays opaque, never glass.
    Concentric radii: window 26 -> sidebar panel 18 (inset 8) -> selected row 10.
    Buttons, segments, tabs and search are capsules; fields 8; inset groups 12; cards 22.
@@ -27,25 +28,26 @@ QMainWindow, #windowBack { background: {{c:region-base}}; }
             border-radius: {{r:region-box-radius}}; }
 #inspectorBox { background: {{c:region-box}}; border: 1px solid {{c:region-box-edge}};
                 border-radius: {{r:region-box-radius}}; }
-/* search bar (user, ds19): a long box above the canvas and inspector boxes, always shown,
-   holding the global search and its tools; same face and shape as the inspector box */
-#searchBar { background: {{c:region-box}}; border: 1px solid {{c:region-box-edge}};
-             border-radius: {{r:region-box-radius}};
-             min-height: {{s:bar-height}}; max-height: {{s:bar-height}}; }
-#searchBar #glassCapsule { background: {{mix:region-box:label:0.05}}; border-color: transparent; }
+/* no search band (RegionLayout 「검색」, 2026-11-27): search is the sidebar's small field and the
+   global capsules sit at the end of each page's title row */
+/* global icons (RegionLayout 전역 아이콘, 2026-12-01): [최신화 · 구성원 · 설정] and the cart sit at the
+   window's top row (52, the traffic lights' row) at its right end, outside the boxes, on the window base */
+#globalBar { background: transparent; border: none; }
+#globalBar #glassCapsule { background: {{mix:region-base:label:0.06}}; border-color: transparent; }
 #pageBody { background: transparent; }
+#boardScroll, #boardScroll > QWidget > QWidget, #boardCard { background: transparent; border: none; }  /* CardBoard: the tile is the box */
 #inspector, #inspectorScroll, #inspectorScroll > QWidget > QWidget { background: transparent; border: none; }
 #boxSplit::handle, #mainArea QSplitter::handle { background: transparent; }
 QStatusBar { background: {{c:region-base}}; color: {{t:gray@region-base}}; border: none;
              font-size: {{f:mac-footnote}}; }
-/* content header: page symbol + name · where the data lives … search, capsules; a hairline under it */
-#contentHeader { background: transparent; border: none;
-                 min-height: {{s:bar-height}}; max-height: {{s:bar-height}}; }
-#headerTitle { font-size: {{f:mac-headline}}; font-weight: {{w:mac-headline}}; color: {{c:label}}; }
-#headerMeta { font-size: {{f:mac-callout}}; color: {{t:label-secondary@region-canvas}}; }
-/* sidebar brand row: logo, app name (L2 size, 700), the data's place (L4), toggle at the end */
-#brandTitle { font-size: {{f:mac-title-3}}; font-weight: 700; color: {{c:label}}; }
-#brandSubtitle { font-size: {{f:mac-footnote}}; color: {{t:label-secondary@region-base}}; }
+/* sidebar app-name row (Sidebar 「맨 위」): no logo, headline 13/600 + subhead 11 secondary,
+   a sync dot at the end (green, or a red ! with the error in the second line) */
+#brandTitle { font-size: {{f:mac-headline}}; font-weight: 600; color: {{c:label}}; }
+#brandSubtitle { font-size: {{f:mac-subheadline}}; color: {{t:label-secondary@region-base}}; }
+#brandSubtitle[error="true"] { color: {{t:red@region-base}}; }
+#brandDot { font-size: {{f:mac-caption-2}}; color: {{t:green@region-base}}; }
+#brandDot[error="true"] { font-size: {{f:mac-headline}}; font-weight: 700; color: {{t:red@region-base}}; }
+#brandRow:hover { background: {{a:label:0.06}}; border-radius: {{r:row}}; }
 #chromeIcon { background: transparent; border: none; border-radius: {{r:field}};
               min-width: {{s:control-md}}; max-width: {{s:control-md}};
               min-height: {{s:control-md}}; max-height: {{s:control-md}}; padding: 0; }
@@ -75,14 +77,30 @@ QSplitter::handle { background: {{c:region-base}}; }
 /* ---- level 1: raised (cards, sheets, dialogs) ------------------------------ */
 QDialog, QMessageBox { background: {{c:background-secondary}}; }
 /* cards on the canvas box are the raised face (region-box, like the inspector box), no border */
-#card { background: {{c:region-box}}; border: none; border-radius: {{r:card}}; }
+#card { background: {{c:region-box}}; border: none; border-radius: {{r:radius-group}}; }
 #card[interactive="true"]:hover { background: {{mix:region-box:accent:0.06}}; }
 #cardTitle { font-size: {{f:mac-title-3}}; font-weight: 600; color: {{c:label}}; }
 #cardValue { font-size: {{f:mac-title-1}}; font-weight: 600; color: {{c:label}}; }
+#cardCount { font-size: {{f:mac-title-3}}; color: {{t:label-secondary@region-box}}; }
+/* StatTile (Card 수치): label 12 secondary, value 22/600 tabular, note 11 secondary */
+#tileLabel { font-size: {{f:mac-callout}}; color: {{t:label-secondary@region-box}}; }
+#tileValue { font-size: {{f:mac-title-1}}; font-weight: 600; color: {{c:label}}; }
+#tileNote { font-size: {{f:mac-subheadline}}; color: {{t:label-secondary@region-box}}; }
+/* EmptyState: title 13/600, one line 12 secondary */
+#emptyState, #emptyState QLabel { background: transparent; }
+#emptyTitle { font-size: {{f:mac-body}}; font-weight: 600; color: {{c:label}}; }
+#emptyText { font-size: {{f:mac-callout}}; color: {{t:label-secondary@region-box}}; }
+#statusText { color: {{c:label}}; }
+/* SectionFooter: a help line right under its content, 12 secondary */
+#sectionFooter { font-size: {{f:mac-callout}}; color: {{t:label-secondary@region-canvas}}; }
+#card #sectionFooter, #inspectorBox #sectionFooter { color: {{t:label-secondary@region-box}}; }
 #kpiValue { font-size: {{f:mac-title-1}}; font-weight: 600; color: {{c:label}}; }
 
 /* ---- text (typography-desktop.md) ------------------------------------------- */
-#pageTitle { font-size: {{f:mac-title-1}}; font-weight: {{w:mac-title-1}}; color: {{c:label}}; }
+/* PageLayout L1: 22/700, one per canvas, top-left; meta 12 secondary next to it */
+#pageTitle { font-size: {{f:mac-title-1}}; font-weight: 700; color: {{c:label}}; }
+#pageMeta { font-size: {{f:mac-callout}}; color: {{t:label-secondary@region-canvas}}; }
+#pageHeader { background: transparent; }
 #sectionHeader { font-size: {{f:mac-title-2}}; font-weight: {{w:mac-title-2}}; color: {{c:label}}; }
 #sectionTitle { font-size: {{f:mac-title-3}}; font-weight: 600; color: {{c:label}}; }
 #detailTitle { font-size: {{f:mac-title-3}}; font-weight: 600; }
@@ -157,6 +175,11 @@ QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus, QPlainTe
 QDateEdit:focus, QTimeEdit:focus, QDateTimeEdit:focus { border: {{s:tahoe-focus-ring}} solid {{a:accent:0.45}}; }
 QLineEdit:focus, QComboBox:focus, QDateEdit:focus, QTimeEdit:focus, QDateTimeEdit:focus { padding: 0 {{sub:field-pad:2}}; }
 QAbstractSpinBox:focus { padding-left: {{sub:field-pad:2}}; padding-right: {{sub:stepper-width:2}}; }
+/* multi-line fields (TextArea, Desktop): field-pad on every side, so the text starts on the same
+   line as a one-line field's. Qt adds its own 4px document margin inside, so the padding is
+   field-pad - 4; on focus the 3px ring gives back 2 more and the text stays put. */
+QPlainTextEdit, QTextEdit { padding: {{sub:field-pad:4}}; }
+QPlainTextEdit:focus, QTextEdit:focus { padding: {{sub:field-pad:6}}; }
 /* NumberInput + Stepper (Desktop): up/down stacked inside the field's end, 20 wide */
 QAbstractSpinBox { padding-right: {{s:stepper-width}}; }
 QAbstractSpinBox::up-button, QAbstractSpinBox::down-button {
@@ -187,11 +210,17 @@ QComboBox::down-arrow { image: {{i:chevron.up.chevron.down:label-secondary:mac-c
 QComboBox:editable::drop-down { background: transparent; }
 QComboBox QAbstractItemView { background: {{c:background-secondary}}; border: 1px solid {{a:label:0.12}};
                               selection-background-color: {{fill:accent}}; selection-color: {{on:accent}}; }
-/* search (tahoe): its own glass capsule in the toolbar, 34 tall, magnifier at the start */
-#globalSearch { background: {{mix:region-box:label:0.05}}; border: 1px solid transparent;
-                border-radius: {{half:tahoe-toolbar-item}}; padding: 0 {{s:control-pad}};
-                min-height: {{s:tahoe-toolbar-item}}; max-height: {{s:tahoe-toolbar-item}}; }
-#globalSearch:focus { border: {{s:tahoe-focus-ring}} solid {{a:accent:0.45}}; padding: 0 {{sub:control-pad:2}}; }
+/* 일정 time Select: a scrolling list (12 rows) opened at the current time, not a menu the window's height */
+QComboBox[timeSelect="true"] { combobox-popup: 0; }
+/* search (Sidebar 「맨 위」 · RegionLayout 「검색」): the sidebar's small field, 28 tall,
+   radius 8, fill, no border; a magnifier at the start and ✕ only while there is text */
+#globalSearch { background: {{c:fill}}; border: 1px solid transparent;
+                border-radius: {{r:field}}; padding: 0 {{s:space-2}};
+                min-height: {{s:control-md}}; max-height: {{s:control-md}}; }
+#globalSearch:focus { border: {{s:tahoe-focus-ring}} solid {{a:accent:0.45}}; padding: 0 {{sub:space-2:2}}; }
+/* the search field's own ✕ (placed by geometry in main_window, so focus padding never moves it) */
+#searchClear, #searchClear:hover, #searchClear:pressed { border: none; background: transparent; padding: 0;
+               margin: 0; min-height: 0; min-width: 0; }
 
 QCheckBox, QRadioButton { min-height: {{s:control-md}}; spacing: {{s:gap-tight}}; }
 /* checkbox (components/Checkbox, Desktop 16): a field-colored box with a hairline; on =
@@ -222,9 +251,12 @@ QToolTip { background: {{c:background-tertiary}}; color: {{c:label}}; border: 1p
    rows 28 and header 24 (table_model.compact_rows), cells padded row-pad (10), no row
    separators, striped on wide tables, selection = accent 16%, wrapper radius-group. */
 QTableView, QTableWidget, QTreeWidget, QListWidget, #history {
-    background: {{c:region-box}}; border: 1px solid {{c:separator}}; border-radius: {{r:group}};
+    background: {{c:region-box}}; border: none; border-radius: {{r:radius-group}};
     selection-background-color: {{select}}; selection-color: {{c:label}}; outline: none;
 }
+/* List (widgets.ListView paints the rows itself) */
+#listView { background: transparent; border: none; }
+#listView::item, #listView::item:hover, #listView::item:selected { background: transparent; border: none; }
 #card QTableWidget, #card QListWidget, #card #history { background: {{c:region-box}}; border: none; }
 /* in the inspector box a list is a filled group like the inset groups (no border) */
 #inspectorBox QTableView, #inspectorBox QTableWidget, #inspectorBox QListWidget,
@@ -236,6 +268,7 @@ QTableView::item, QTableWidget::item { padding: 0 {{s:row-pad}}; border: none; }
 QListWidget::item { min-height: {{s:row}}; padding: 0 {{s:row-pad}}; border-radius: {{r:list-row}}; }
 QListWidget::item:hover { background: {{hover}}; }
 #history::item { min-height: {{s:row-compact}}; }
+QTreeWidget::item, QTreeView::item { min-height: {{s:row}}; }
 QTableView::item:selected, QListWidget::item:selected, QTreeWidget::item:selected {
     background: {{select}}; color: {{c:label}}; }
 /* header: 12/15 600 label-secondary (at 4.5:1), aligned like its column */
@@ -311,13 +344,37 @@ QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
 /* ---- 일정 (Calendar-style) ------------------------------------------------------------
    title: large-title with the month in bold; segments in a glass capsule, the chosen one
    a raised pill with 600 text (bundle.css .hig-segmented). */
-#calendarTitle { font-size: {{f:mac-large-title}}; font-weight: {{w:mac-large-title}}; color: {{c:label}}; }
+#calendarTitle { font-size: {{f:mac-title-1}}; font-weight: {{w:mac-title-1}}; color: {{c:label}}; }
+/* the calendar and the mini month: opaque cards on the canvas box (region-box, radius 11);
+   the hourly grid's scroll area paints nothing, so the card shows through */
+#calCard, #miniCard { background: {{c:region-box}}; border-radius: {{r:radius-group}}; }
+#timeScroll, #timeScroll > QWidget, #timeScroll > QWidget > QWidget { background: transparent; border: none; }
 #calendarSubtitle { font-size: {{f:mac-title-2}}; color: {{t:label-secondary}}; }
 #glassCapsule #segment { border: 1px solid transparent; padding: 0 {{s:control-pad}}; font-weight: 500; }
 #glassCapsule #segment:checked { background: {{c:background-tertiary}}; border-color: {{a:label:0.12}};
                                  color: {{c:label}}; font-weight: 600; }
 #glassCapsule #segment:hover:!checked { background: {{hover}}; }
-#eventTitle { font-size: {{f:mac-headline}}; font-weight: 600; }
+#eventTitle { font-size: {{f:mac-title-3}}; font-weight: 600; }
+/* inspector cards (SettingsPane): no field boxes on the card face. Text fields are borderless
+   on the card (a value-field fill shows while typing); dates and times are hig-value fields. */
+QLineEdit[inset="true"], QTextEdit[inset="true"] { background: transparent; border: none;
+    padding: 0 {{s:space-1}}; border-radius: {{r:value}}; }
+/* typing: the fill shows space-1 around the text and the text does not move (InsetGroup and the
+   event title row start the field's box space-1 before the text). A multi-line one keeps Qt's
+   4px document margin as its inset. */
+QLineEdit[inset="true"]:focus, QTextEdit[inset="true"]:focus { background: {{c:fill-tertiary}}; border: none;
+    padding: 0 {{s:space-1}}; }
+QTextEdit[inset="true"], QTextEdit[inset="true"]:focus { padding: 0; }  /* + Qt's 4px document margin */
+QLineEdit[inset="true"][invalid="true"] { background: {{a:red:0.12}}; }
+QAbstractSpinBox[valueField="true"] { background: {{c:fill-tertiary}}; border: none; border-radius: {{r:value}};
+    min-height: {{s:tahoe-value-field}}; max-height: {{s:tahoe-value-field}};
+    padding: 0 {{s:space-2}}; }
+QAbstractSpinBox[valueField="true"]:focus { border: none; background: {{a:accent:0.16}};
+    padding: 0 {{s:space-2}}; }
+QDateEdit[valueField="true"], QDateEdit[valueField="true"]:focus { padding-right: {{s:space-4}}; }
+QDateEdit[valueField="true"]::drop-down { width: {{s:space-4}}; }
+#insetRow #rowNote { font-size: {{f:mac-callout}}; color: {{t:label-secondary@region-box}}; }
+#peopleAdd[label="true"] { padding: 0 {{s:space-3}}; font-size: {{f:mac-callout}}; color: {{c:label}}; }
 /* a time field without its stepper (inspector rows): no room kept for the arrows */
 QAbstractSpinBox[compact="true"] { padding-right: {{s:field-pad}}; }
 QAbstractSpinBox[compact="true"]::up-button, QAbstractSpinBox[compact="true"]::down-button { width: 0; border: none; }
@@ -341,7 +398,7 @@ QAbstractSpinBox[compact="true"]:focus { padding-right: {{sub:field-pad:2}}; }
 /* ---- 공지사항: reading view and who has read it ---------------------------------------
    reader = content only (no field look); name chips: read = accent fill + ✓, not yet =
    hairline outline; the dashboard rows lift on hover like a list row. */
-#noticeHeading { font-size: {{f:mac-title-2}}; font-weight: 700; color: {{c:label}}; }
+#noticeHeading { font-size: {{f:mac-title-2}}; font-weight: 600; color: {{c:label}}; }
 #noticeBody { background: transparent; border: none; padding: 0; color: {{c:label}};
               font-size: {{f:mac-body}}; }
 #noticeBody:focus { border: none; padding: 0; }
@@ -351,7 +408,7 @@ QAbstractSpinBox[compact="true"]:focus { padding-right: {{sub:field-pad:2}}; }
               border-radius: {{r:field}}; padding: 0 {{s:control-pad}};
               min-height: {{s:row-compact}}; max-height: {{s:row-compact}}; }
 #readerChip:hover { background: {{hover}}; }
-#readerChip:checked { background: {{fill:accent}}; color: {{on:accent}}; border: 1px solid {{fill:accent}}; }
+#readerChip:checked { background: {{select}}; color: {{c:label}}; border: 1px solid transparent; }
 #readerChip:focus { border: 2px solid {{c:primary-focus}}; }
 /* read chips only show who has read it (no click): read = green tint, not yet = hairline.
    vote chips are the poll's choices: chosen = accent fill, no ✓ (color tells it apart). */
@@ -380,3 +437,78 @@ QAbstractSpinBox[compact="true"]:focus { padding-right: {{sub:field-pad:2}}; }
 /* Delete inside a glass capsule keeps its red round fill (hig-delete), white glyph */
 #glassCapsule #destructive { background: {{fill:red}}; }
 #glassCapsule #destructive:hover { background: {{mix:red:label:0.14}}; }
+
+/* ---- 일정: 일정표 이미지를 끌어 올 때 (drop target over the calendar) ---------------------- */
+#dropTarget { border: 2px dashed {{c:accent}}; border-radius: {{r:region-box-radius}};
+              background: {{mix:region-canvas:accent:0.08}}; color: {{t:accent}}; font-weight: 600; }
+
+/* sidebar list: macOS overlay scroller (no gutter; shown while scrolling) */
+#overlayBar { background: transparent; width: {{s:space-2}}; }
+#overlayBar::handle:vertical { background: {{c:fill-secondary}}; border-radius: {{s:space-1}}; min-height: {{s:space-6}}; }
+
+/* 사람 (several): name tokens with ✕, and ＋ to pick more (sizes are set in widgets.PeoplePicker) */
+#personToken { background: {{c:fill}}; border-radius: {{s:space-3}}; }
+#personToken QLabel { background: transparent; }
+#tokenRemove { background: transparent; border: none; padding: 0; color: {{c:label-secondary}};
+    min-height: 0; min-width: 0; border-radius: {{s:space-2}}; }
+#tokenRemove:hover { background: {{mix:fill:label:0.14}}; color: {{c:label}}; }
+#peopleAdd { background: {{c:fill}}; border: none; padding: 0; color: {{c:label-secondary}};
+    min-height: 0; min-width: 0; border-radius: {{s:space-3}}; }
+#tileValue[warn="true"] { color: {{t:orange@region-box}}; }
+
+/* 근무 요일: round day toggles, a workday is a filled accent circle (not a segmented control) */
+#dayToggle { background: {{c:fill-tertiary}}; color: {{t:label-secondary}}; border: none;
+    border-radius: {{half:control-md}}; padding: 0; font-weight: 500; }
+#dayToggle:hover { background: {{c:fill-secondary}}; }
+#dayToggle:checked { background: {{fill:accent}}; color: {{on:accent}}; font-weight: 600; }
+#dayToggle:checked:hover { background: {{mix:accent-fill:label:0.14}}; }
+
+/* ---- 공지 쓰기 (design system: 작성 화면 = 제목 + 내용만, 옵션은 인스펙터) ----------------
+   one box: the title line, a hairline, then the body with 16 / 20 padding. */
+#composeBox { background: {{c:region-box}}; border: none; border-radius: {{r:card}}; }
+#composeBox QLineEdit#composeTitle { background: transparent; border: none; border-radius: 0;
+              font-size: {{f:mac-title-3}}; font-weight: 600; color: {{c:label}};
+              padding: 0 {{s:margin}}; min-height: {{s:settings-row}}; max-height: {{s:settings-row}};
+              margin-top: {{s:space-1}}; }
+#composeBox QTextEdit#composeBody { background: transparent; border: none; border-radius: 0; padding: 0;
+              font-size: {{f:mac-body}}; color: {{c:label}}; }
+#composeBox QLineEdit#composeTitle:focus, #composeBox QTextEdit#composeBody:focus { border: none; background: transparent; }
+/* 받는 사람 chips: chosen = accent fill (no ✓), not chosen = hairline, no e-mail = dimmed */
+#recipientChip { background: transparent; color: {{c:label}}; border: 1px solid {{c:separator}};
+              border-radius: {{r:field}}; padding: 0 {{s:control-pad}};
+              min-height: {{s:row-compact}}; max-height: {{s:row-compact}}; }
+#recipientChip:hover { background: {{hover}}; }
+#recipientChip:checked { background: {{fill:accent}}; color: {{on:accent}}; border: 1px solid {{fill:accent}}; font-weight: 600; }
+#recipientChip:disabled { color: {{t:gray@region-box}}; border: 1px dashed {{c:separator}}; }
+#recipientChip:focus { border: 2px solid {{c:primary-focus}}; }
+/* ‘투표 붙이기’ disclosure: level 2 = a box inside the inset group (one step brighter) */
+#pollChoices { background: {{c:region-box}}; border: none; border-radius: {{r:field}}; }
+#pollChoices QLabel { background: transparent; }
+#subHeading { font-size: {{f:mac-footnote}}; font-weight: 600; color: {{t:gray@region-box}}; }
+/* reading: no name → banner with the fix; ‘보냈어요’ after a vote; the result after 마감 */
+#nameBanner { background: {{select}}; border: none; border-radius: {{r:field}}; }
+#nameBanner QLabel { background: transparent; color: {{c:label}}; }
+#sentNote { color: {{t:green@region-box}}; font-size: {{f:mac-footnote}}; }
+#resultTop { font-weight: 700; color: {{c:label}}; }
+#resultName { color: {{c:label}}; }
+#resultBadge { background: {{fill:accent}}; color: {{on:accent}}; font-size: {{f:mac-caption-1}}; font-weight: 600;
+              border-radius: {{r:field}}; padding: 0 {{s:space-1}}; }
+QProgressBar#resultBar::chunk { background: {{c:gray}}; }
+
+/* ---- 업무 온보딩 편집 (공지 쓰기와 같은 상자): the title, the body, a hairline, then the
+   checkbox lines (16 glyph only for the look, a borderless line, a small round −) and
+   ‘＋ 체크박스 추가’ in accent text. */
+#composeBox #checkScroll, #composeBox #checkScroll > QWidget > QWidget { background: transparent; border: none; }
+#composeBox QLineEdit#checkLine { background: transparent; border: none; border-radius: 0; padding: 0;
+              font-size: {{f:mac-body}}; color: {{c:label}}; min-height: {{s:row}}; }
+#composeBox QLineEdit#checkLine:focus { border: none; background: transparent; }
+#composeBox QCheckBox::indicator:disabled { background: {{c:background-tertiary}}; border: 1px solid {{a:label:0.28}}; }
+#checkRemove { background: {{c:fill}}; border: none; border-radius: {{half:check-size}}; padding: 0;
+               min-width: {{s:check-size}}; max-width: {{s:check-size}};
+               min-height: {{s:check-size}}; max-height: {{s:check-size}}; }
+#checkRemove:hover { background: {{mix:fill:label:0.14}}; }
+#checkAdd { background: transparent; border: none; color: {{t:accent@region-box}}; padding: 0;
+            min-height: {{s:row}}; max-height: {{s:row}}; }
+#checkAdd:hover { color: {{c:label}}; }
+#stepCount { font-size: {{f:mac-body}}; color: {{t:label-secondary@region-canvas}}; }
+#footnote { font-size: {{f:mac-footnote}}; color: {{t:gray@region-box}}; }

@@ -33,6 +33,12 @@ class LocationSetRemote:
         self._parents: dict[str, str] = {}
         self._subs: dict[tuple[str, str], str] = {}
 
+    def _drive(self, role: str) -> str:
+        """The role's Drive id, or "" when the role lives in another storage
+        (those files are listed and written by that storage's remote, see
+        integrations/routing.py)."""
+        return self.set.get(role) if self.set.on_drive(role) else ""
+
     def folder_name(self) -> str:
         return self.set.name or self.client.folder(self.set.root_id).name
 
@@ -67,7 +73,7 @@ class LocationSetRemote:
         skip = self.reserved_ids()
         # other features' folders never count as inventory subfolders
         skip |= {s.get(r) for r in ("personal", "sequence", "order_history", "lab") if s.get(r)}
-        skip.discard(s.get("common"))
+        skip.discard(self._drive("common"))
         role_ids = {s.get(r): r for r in _SHOWN_ROLES if s.get(r)}
         files: list[RemoteFile] = []
         for fid, role in role_ids.items():
@@ -79,12 +85,13 @@ class LocationSetRemote:
             self._parents.setdefault(fid, s.lab_folder())
             files.append(rf)
         skip |= set(role_ids)
-        if s.get("common"):
-            files += [f for f in self._list(s.get("common"), "", True, skip)
+        common, personal = self._drive("common"), self._drive("personal")
+        if common:
+            files += [f for f in self._list(common, "", True, skip)
                       if _ROLE_BY_NAME.get(nfc(f.name)) not in _SHOWN_ROLES]
-        if s.get("personal") and s.get("personal") != s.get("common"):
-            pskip = skip - {s.get("personal")}
-            files += self._list(s.get("personal"), PERSONAL, True, pskip)
+        if personal and personal != common:
+            pskip = skip - {personal}
+            files += self._list(personal, PERSONAL, True, pskip)
         self._names.update({f.id: f.name for f in files})
         return files
 
@@ -94,10 +101,10 @@ class LocationSetRemote:
         if role and not folder:
             return self.set.lab_folder()
         if folder == PERSONAL or folder.startswith(PERSONAL + "/"):
-            base = self.set.get("personal") or self.set.get("common") or self.set.root_id
+            base = self._drive("personal") or self._drive("common") or self.set.root_id
             rest = folder[len(PERSONAL):].strip("/")
             return self._sub(base, rest) if rest else base
-        base = self.set.get("common") or self.set.root_id
+        base = self._drive("common") or self.set.root_id
         return self._sub(base, folder) if folder else base
 
     def _sub(self, parent: str, name: str) -> str:
@@ -144,7 +151,7 @@ class LocationSetRemote:
         self.client.trash(file_id)
 
     def move_to_subfolder(self, file_id: str, name: str) -> None:
-        parent = self._parents.get(file_id) or self.set.get("common") or self.set.root_id
+        parent = self._parents.get(file_id) or self._drive("common") or self.set.root_id
         sub = self.client.subfolder(parent, name)
         self.client.move(file_id, parent, sub)
 

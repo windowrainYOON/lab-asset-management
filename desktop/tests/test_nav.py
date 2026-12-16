@@ -23,14 +23,16 @@ def test_sections_and_hidden_tabs(isolated):
     secs = nav_tabs.all_sections(p)
     assert [s.key for s in secs] == ["home", "common", "personal", "sequence"]
     assert [t.key for t in secs[-1].tabs] == ["seq:common", "seq:personal"]
-    assert [t.key for t in secs[0].tabs] == ["dash:common", "dash:personal", "schedule", "work", "requests",
+    # 2026-12-10: 나의 오늘 + 연구실 대시보드; 개인 자산 heads Personal Asset; 업무 요청 is a top-bar icon
+    assert [t.key for t in secs[0].tabs] == ["dash:me", "dash:common", "schedule", "work",
                                               "reservations", "orders", "budget", "notices", "attendance"]
+    assert secs[2].tabs[0].key == "dash:personal" and secs[2].tabs[0].label == "개인 자산"
     assert nav_tabs.collapsed_sections() == {"hidden"}  # 숨긴 항목 starts folded
 
     nav_tabs.set_tab_hidden("notices", True)
     nav_tabs.set_tab_hidden(nav_tabs.category_key("common", "Antibody"), True)
     shown, hid = nav_tabs.split(nav_tabs.all_sections(p), nav_tabs.hidden_tabs())
-    assert [t.label for t in shown[1].tabs] == ["Reagents"]
+    assert [t.label for t in shown[1].tabs] == ["공용 자산 관리", "Reagents"]  # 2026-12-09 row
     assert [t.key for t in hid] == ["notices", "cat:common:Antibody"]  # sidebar order
 
     nav_tabs.rename_tab("cat:common:Antibody", "cat:common:Antibodies")  # stays hidden after a rename
@@ -60,10 +62,10 @@ def test_sidebar_and_dashboards(isolated, monkeypatch):
             out.append((head.data(0, KEY_ROLE), [head.child(j).data(0, KEY_ROLE) for j in range(head.childCount())]))
         return out
 
-    assert rows() == [("home", ["dash:common", "dash:personal", "work", "requests", "reservations", "orders",
+    assert rows() == [("home", ["dash:me", "dash:common", "work", "reservations", "orders",
                                 "budget", "notices", "attendance"]),
-                      ("common", ["cat:common:Reagents", "cat:common:Antibody"]),
-                      ("personal", ["cat:personal:김다은 개인 품목"]),
+                      ("common", ["assets:common", "cat:common:Reagents", "cat:common:Antibody"]),
+                      ("personal", ["dash:personal", "cat:personal:김다은 개인 품목"]),
                       ("sequence", ["seq:common", "seq:personal"]),
                       ("hidden", ["schedule"])]
     assert w.stack.currentWidget() is w.dashboard and w.dashboard.scope == "common"
@@ -81,41 +83,60 @@ def test_sidebar_and_dashboards(isolated, monkeypatch):
     w.close()
 
 
-def test_dashboard_tabs_and_batch_cart(isolated, monkeypatch):
-    """재고 관리 / 재고 현황 are separate tabs; ticked shortages go into the cart at once."""
+def test_dashboard_assets_only(isolated, monkeypatch):
+    """Both dashboards show only the 자산 관리 area: no chips, no 재고 관리/현황, no 최근 변경;
+    an old saved dashboard_kind ('managed') is ignored."""
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    pytest.importorskip("PySide6")
+    from PySide6.QtWidgets import QAbstractButton, QApplication
+    from app.ui.main_window import MainWindow
+    from app.ui.widgets import Segmented
+
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(settings, "remember_project", lambda *_: None)
+    data = settings.load_settings()
+    data["dashboard_kind"] = "managed"
+    data["dashboard_kind_personal"] = "status"
+    settings.save_settings(data)
+    w = MainWindow(isolated)
+    for d in (w.dashboard, w.personal_dashboard):
+        d.refresh()
+        assert d.kind == "assets" and d.assets.isVisibleTo(d)
+        chips = [b.text() for seg in d.findChildren(Segmented) for b in seg.findChildren(QAbstractButton)]
+        assert "재고 관리" not in chips and "재고 현황" not in chips
+        assert not hasattr(d, "sections") and not hasattr(d, "hist_card") and not hasattr(d, "export_btn")
+        d.set_kind("managed")  # old callers: still 자산 관리
+        assert d.kind == "assets" and d.assets.isVisibleTo(d)
+    assert settings.load_settings()["dashboard_kind"] == "managed"  # left alone, just not used
+    w.close()
+
+
+def test_kind_section_batch_cart(isolated):
+    """The kept 재고 관리 widget (no longer on the dashboards): ticked shortages go into the cart at once."""
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     pytest.importorskip("PySide6")
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QApplication
-    from app.ui.main_window import MainWindow
+    from app.ui.dashboard import KindSection
 
     app = QApplication.instance() or QApplication([])
     p = isolated
-    monkeypatch.setattr(settings, "remember_project", lambda *_: None)
     cat = next(c for c in p.categories("common") if c.name == "Reagents")
     name = p.add_field(cat.id, "Name", role="name")
     qty = p.add_field(cat.id, "Qty", "number", role="quantity")
     low = [p.add_item(cat.id, {name.id: n, qty.id: q}) for n, q in (("PBS", "0"), ("Tris", "1"))]
     p.add_item(cat.id, {name.id: "EDTA", qty.id: "9"})
-    w = MainWindow(p)
-    d = w.dashboard
-    d.refresh()
-    assert d.kind == "managed" and not d.sections["status"].isVisibleTo(d)
-    sec = d.sections["managed"]
+    sec = KindSection("managed")
+    sec.refresh(p, "common")
+    got = []
+    sec.add_to_cart.connect(got.append)
     assert sec.table.rowCount() == 2 and not sec.cart_btn.isEnabled()
     sec.table.item(0, 0).setCheckState(Qt.Checked)
     assert sec.checked_ids() == [low[0]] and sec.cart_btn.text() == "장바구니에 담기 (1)"
     sec._check_all()
     assert sorted(sec.checked_ids()) == sorted(low)
     sec.cart_btn.click()
-    assert len(w.cart) == 2 and sec.checked_ids() == []
-
-    d.set_kind("status")
-    assert settings.load_settings()["dashboard_kind"] == "status"
-    assert not sec.isVisibleTo(d) and not d.export_btn.isVisibleTo(d)
-    assert d.empty_hint.isVisibleTo(d)  # no 재고 현황 category yet
-    d.set_kind("managed")
-    w.close()
+    assert sorted(got[0]) == sorted(low) and sec.checked_ids() == []
 
 
 def test_state_folder_override(tmp_path, monkeypatch):
@@ -150,10 +171,12 @@ def test_region_boxes(isolated, monkeypatch):
     w.close()
 
 
-def test_header_search_filters_the_list(isolated, monkeypatch):
-    """이 카테고리에서 찾기: the header search filters the shown list; the sheet/state Selects and
-    the checkbox are in the header only while a list is shown."""
+def test_sidebar_search_switches_and_returns(isolated, monkeypatch):
+    """The sidebar's small search field: typing opens 검색 with 범위 preset to the open list;
+    clearing it (or esc) returns to that list. The list's Selects stay in the title row."""
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtGui import QKeyEvent
     from PySide6.QtWidgets import QApplication
     from app.ui.main_window import MainWindow
     app = QApplication.instance() or QApplication([])
@@ -162,16 +185,23 @@ def test_header_search_filters_the_list(isolated, monkeypatch):
     cid = p.categories("common")[0].id
     w = MainWindow(p)
     w.show()
-    assert not w.list_filters.isVisibleTo(w) and not w.in_category.isVisibleTo(w)
+    assert not hasattr(w, "search_bar") and not hasattr(w, "in_category")
+    assert w.search_edit.window() is w and w.sidebar.isAncestorOf(w.search_edit)
+    filters = w.category_page.header.filters
+    assert not filters.isVisibleTo(w)
     w.show_category(cid)
-    assert w.list_filters.isVisibleTo(w) and w.in_category.isVisibleTo(w) and w.in_category.isChecked()
+    assert filters.isVisibleTo(w) and w.category_page.header.isAncestorOf(w.category_page.group_combo)
     w.search_edit.setText("abc")
     w.run_search()
-    assert w.stack.currentWidget() is w.category_page and w.category_page.filter_text == "abc"
-    w.in_category.setChecked(False)  # off: the same text searches everything
-    assert w.stack.currentWidget() is w.search_page and w.category_page.filter_text == ""
-    assert not w.list_filters.isVisibleTo(w)
-    w.in_category.setChecked(True)
+    assert w.stack.currentWidget() is w.search_page
+    assert w.search_page.scope.currentData() == cid      # 범위: the list that was open
+    w.search_edit.setText("")
+    w.run_search()
+    assert w.stack.currentWidget() is w.category_page and w.current_category == cid
+    w.search_edit.setText("abc")
+    w.run_search()
+    app.sendEvent(w.search_edit, QKeyEvent(QEvent.KeyPress, Qt.Key_Escape, Qt.NoModifier))
+    assert w.stack.currentWidget() is w.category_page and w.search_edit.text() == ""
     w.close()
 
 

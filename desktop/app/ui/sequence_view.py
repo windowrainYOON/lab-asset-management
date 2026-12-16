@@ -531,6 +531,7 @@ class SequenceInspector(InspectorPanel):
         self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(QScrollArea.NoFrame)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.scroll.setObjectName("inspectorScroll")  # paints nothing: no box on the box
         self.body = QWidget()
         self.box = QVBoxLayout(self.body)
         self.box.setContentsMargins(0, 0, 0, 0)
@@ -544,7 +545,9 @@ class SequenceInspector(InspectorPanel):
         while self.box.count():
             item = self.box.takeAt(0)
             widget = item.widget()
-            if widget is not None:
+            if widget is not None:  # off screen now: deleteLater alone lets the old one paint under the new
+                widget.hide()
+                widget.setParent(None)
                 widget.deleteLater()
 
     def _crumb(self, text: str) -> None:
@@ -780,22 +783,17 @@ class SequenceView(QWidget):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(tokens.space("gap-group"))
 
-        self.crumb = QLabel(f"Sequence Map › {self.group}")
-        self.crumb.setFont(_ui(11))
-        self.crumb.setStyleSheet(f"color: {tokens.css(tokens.text('label-secondary'))}")
-        lay.addWidget(self.crumb)
-
-        self.title = QLabel(self.group)
-        self.title.setFont(_ui(21, QFont.DemiBold))
-        lay.addWidget(self.title)
-
-        self.sub = QLabel("")
-        self.sub.setFont(_ui(12))
-        self.sub.setStyleSheet(f"color: {tokens.css(tokens.text('label-secondary'))}")
-        lay.addWidget(self.sub)
-
-        bar = QHBoxLayout()
-        bar.setSpacing(7)
+        # PageHeader: the group name, numbers in the meta line, actions at the row's end
+        from .widgets import PageHeader
+        self.header = PageHeader(self.group)
+        self.title = self.header.title
+        self.sub = self.header  # setText = meta
+        self.reindex_btn = QPushButton("색인 다시 만들기")
+        self.reindex_btn.clicked.connect(self.rebuild_index)
+        self.header.add_action(self.reindex_btn)
+        self.settings_btn = QPushButton("색인 설정")
+        self.settings_btn.clicked.connect(self.edit_settings)
+        self.header.add_action(self.settings_btn)
         self.filters: dict[str, QPushButton] = {}
         for key, text in self.FILTERS:
             button = QPushButton(text)
@@ -803,22 +801,16 @@ class SequenceView(QWidget):
             button.setChecked(key == "all")
             button.setProperty("chip", True)
             button.clicked.connect(lambda _=False, k=key: self._set_filter(k))
-            bar.addWidget(button)
+            self.header.add_filter(button)
             self.filters[key] = button
         self.search = QLineEdit()
         self.search.setPlaceholderText("이름 · 효소 · 올리고로 찾기")
         self.search.setClearButtonEnabled(True)
-        self.search.setMaximumWidth(260)
+        self.search.setMinimumWidth(220)
+        self.search.setMaximumWidth(300)
         self.search.textChanged.connect(lambda _: self._fill_table())
-        bar.addWidget(self.search)
-        bar.addStretch(1)
-        self.reindex_btn = QPushButton("색인 다시 만들기")
-        self.reindex_btn.clicked.connect(self.rebuild_index)
-        bar.addWidget(self.reindex_btn)
-        self.settings_btn = QPushButton("색인 설정")
-        self.settings_btn.clicked.connect(self.edit_settings)
-        bar.addWidget(self.settings_btn)
-        lay.addLayout(bar)
+        self.header.add_filter(self.search)
+        lay.addWidget(self.header)
 
         self.table = QTableWidget(0, len(self.COLUMNS))
         self.table.setHorizontalHeaderLabels(list(self.COLUMNS))
@@ -844,8 +836,8 @@ class SequenceView(QWidget):
         lay.addWidget(self.table, 1)
 
         self.hint = QLabel("표는 저장된 색인에서 바로 그립니다 · 행을 열 때만 그 파일의 서열을 읽습니다")
-        self.hint.setFont(_ui(10))
-        self.hint.setStyleSheet(f"color: {tokens.css(tokens.text('label-secondary'))}")
+        self.hint.setObjectName("sectionFooter")
+        self.hint.setWordWrap(True)
         lay.addWidget(self.hint)
         return page
 
@@ -856,25 +848,16 @@ class SequenceView(QWidget):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(tokens.space("gap-group"))
 
-        top = QHBoxLayout()
-        self.back_btn = QPushButton("‹ 목록")
+        from .widgets import PageHeader
+        self.back_btn = QPushButton(f"‹ {self.group}")
+        self.back_btn.setObjectName("plain")
+        self.back_btn.setToolTip("플라스미드 목록으로 돌아가기")
         self.back_btn.clicked.connect(self.show_list)
-        top.addWidget(self.back_btn)
-        self.map_crumb = QLabel("")
-        self.map_crumb.setFont(_ui(11))
-        self.map_crumb.setStyleSheet(f"color: {tokens.css(tokens.text('label-secondary'))}")
-        top.addWidget(self.map_crumb)
-        top.addStretch(1)
-        lay.addLayout(top)
-
-        self.map_title = QLabel("")
-        self.map_title.setFont(_ui(21, QFont.DemiBold))
-        lay.addWidget(self.map_title)
-
-        self.map_sub = QLabel("")
-        self.map_sub.setFont(_ui(12))
-        self.map_sub.setStyleSheet(f"color: {tokens.css(tokens.text('label-secondary'))}")
-        lay.addWidget(self.map_sub)
+        lay.addWidget(self.back_btn, 0, Qt.AlignLeft)
+        self.map_header = PageHeader("")
+        self.map_title = self.map_header.title
+        self.map_sub = self.map_header  # setText = meta
+        lay.addWidget(self.map_header)
 
         chips = QHBoxLayout()
         chips.setSpacing(7)
@@ -905,8 +888,8 @@ class SequenceView(QWidget):
         lay.addWidget(self.scroll, 1)
 
         self.legend = QLabel("")
-        self.legend.setFont(_ui(10))
-        self.legend.setStyleSheet(f"color: {tokens.css(tokens.text('label-secondary'))}")
+        self.legend.setObjectName("sectionFooter")
+        self.legend.setWordWrap(True)
         lay.addWidget(self.legend)
         return page
 
@@ -1017,7 +1000,6 @@ class SequenceView(QWidget):
         if plasmid is None:
             self.show_list()
             return
-        self.map_crumb.setText(f"Sequence Map › {self.group} › {plasmid.name}")
         self.map_title.setText(plasmid.name)
         cutting = sum(1 for hits in plasmid.cuts.values() if hits)
         unique = len(plasmid.unique_cutters())

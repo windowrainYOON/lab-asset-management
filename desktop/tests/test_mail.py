@@ -151,5 +151,12 @@ def test_several_calendars():
     assert [c["id"] for c in gcalendar.selected_calendars(old)] == ["a"]
     new = {"calendars": [{"id": "a", "name": "Lab", "writable": False}, {"id": "b", "name": "Me", "writable": True}]}
     assert gcalendar.default_calendar(new) == "b"
-    assert gcalendar.default_calendar(new | {"default": "a"}) == "a"
+    # a view-only calendar is never where new events go, even when it was saved as the default
+    assert gcalendar.default_calendar(new | {"default": "a"}) == "b"
     assert gcalendar.selected_calendars(None) == []
+    ro = {"calendars": [{"id": "h", "name": "휴일", "writable": False}], "default": "h"}
+    assert gcalendar.default_calendar(ro) == ""          # was the bug behind 「캘린더를 고르세요」
+    lab = ro | {"lab": {"id": "L"}}
+    assert [c["id"] for c in gcalendar.selected_calendars(lab)] == ["h", "L"]
+    assert gcalendar.default_calendar(lab) == "L"         # 전체 미팅
+    assert gcalendar.lab_calendar(lab)["name"] == "전체 미팅"

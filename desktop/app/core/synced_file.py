@@ -14,9 +14,36 @@ cells that differ are sent through the Sheets API (gsheet_ops.diff_requests).
 from __future__ import annotations
 
 import copy
+import json
+import shutil
 import threading
 from pathlib import Path
 from typing import Any, Callable
+
+
+class StartCopy:
+    """The file exactly as downloaded, kept beside the working copy with its revision, so
+    the next launch can show it before asking Drive. Never holds unsent edits."""
+
+    def __init__(self, path: Path):
+        self.path = path.with_name(f"{path.stem}.start{path.suffix}")
+        self.stamp = self.path.with_suffix(".json")
+
+    def keep(self, src: Path, file_id: str, rev: str) -> None:
+        self.drop()
+        shutil.copyfile(src, self.path)
+        self.stamp.write_text(json.dumps({"id": file_id, "rev": rev}), encoding="utf-8")
+
+    def drop(self) -> None:
+        self.stamp.unlink(missing_ok=True)
+
+    def rev(self, file_id: str) -> str:
+        """The revision kept for this file, "" when there is none."""
+        try:
+            d = json.loads(self.stamp.read_text(encoding="utf-8"))
+            return d["rev"] if file_id and d["id"] == file_id and self.path.exists() else ""
+        except (OSError, ValueError, KeyError, TypeError):
+            return ""
 
 
 class SyncedFile:
@@ -32,8 +59,38 @@ class SyncedFile:
         self.state = empty()     # base + the edits not sent yet
         self.pending: list[Callable] = []
         self.lock = threading.RLock()
+        self.start = StartCopy(self.path)
 
     # -- reading --
+    def load_cached(self) -> bool:
+        """The file as of the last sync, without the network. False when not kept."""
+        rev = self.start.rev(self.file_id) if self.remote is not None else ""
+        if not rev:
+            return False
+        try:
+            shutil.copyfile(self.start.path, self.path)
+            base = self._read(self.path)
+        except Exception:  # noqa: BLE001  damaged copy: read from Drive instead
+            self.start.drop()
+            return False
+        with self.lock:
+            self.base, self.rev = base, rev
+            self.state = self._replay(base, self.pending)
+        return True
+
+    def keep_start(self) -> None:
+        """After our own edits were sent, keep the file again as Drive has it (off the UI
+        thread). Skipped when someone edits it meanwhile: the next sync keeps that."""
+        if self.remote is None or not self.file_id or self.pending or self.start.rev(self.file_id):
+            return
+        tmp = self.path.with_name(self.path.stem + ".keep" + self.path.suffix)
+        try:
+            self.remote.download(self.file_id, tmp)
+            if self.rev and self.remote.revision(self.file_id) == self.rev:
+                self.start.keep(tmp, self.file_id, self.rev)
+        finally:
+            tmp.unlink(missing_ok=True)
+
     def load(self) -> Any:
         """Read the file from Drive (sending anything queued first)."""
         if self.pending:
@@ -44,6 +101,7 @@ class SyncedFile:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             self.remote.download(self.file_id, self.path)
             base = self._read(self.path)
+            self.start.keep(self.path, self.file_id, rev)
             with self.lock:
                 self.base, self.rev = base, rev
                 self.state = self._replay(base, self.pending)
@@ -95,10 +153,13 @@ class SyncedFile:
             tmp = self.path.with_name(self.path.stem + ".remote" + self.path.suffix)
             self.remote.download(self.file_id, tmp)
             base = self._read(tmp)
+            self.start.keep(tmp, self.file_id, rev)
             tmp.unlink(missing_ok=True)
         else:
             with self.lock:
                 base = copy.deepcopy(self.base)
+        if sent:
+            self.start.drop()  # about to be older than what we send
         if sent and self.file_id and self._native():
             new = self._replay(base, sent)
             self._send_cells(base, new)

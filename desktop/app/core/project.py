@@ -8,9 +8,10 @@ from __future__ import annotations
 import json
 import shutil
 import sqlite3
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, Iterator
 
 from .models import DEFAULT_THRESHOLD, Category, Detail, Field, Item
 
@@ -92,6 +93,7 @@ class Project:
         # Receives every change (see _notify); a Drive folder uses it to write
         # the same change into the original spreadsheet.
         self.observer = None
+        self._bulk = False  # inside bulk_index(): the search index is made once at the end
         self.conn.execute(
             "INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', ?)",
             (str(SCHEMA_VERSION),),
@@ -415,6 +417,10 @@ class Project:
             row = {"name": m.get("name", "").strip(), "email": m.get("email", "").strip()}
             if (m.get("english") or "").strip():  # 영문 이름: the lab-fee sheet uses it
                 row["english"] = m["english"].strip()
+            if m.get("manager"):  # 매니저: opens the 통합 dashboard (people.home_kind)
+                row["manager"] = True
+            if (m.get("color") or "").strip():  # personal calendar color (a color token name)
+                row["color"] = m["color"].strip()
             clean.append(row)
         self.set_meta("members", json.dumps(clean, ensure_ascii=False))
         if notify:
@@ -628,7 +634,40 @@ class Project:
             parts.append(f"{d.key} {d.value}")
         return "\n".join(p for p in parts if p)
 
+    @contextmanager
+    def bulk_index(self) -> Iterator[None]:
+        """Adding or changing many items at once: the search index is written once at the
+        end. (Replacing one item's entry reads the whole index, so doing that for every
+        item of a large folder took minutes.)"""
+        if self._bulk:
+            yield
+            return
+        self._bulk = True
+        try:
+            yield
+        finally:
+            self._bulk = False
+            self.rebuild_index()
+
+    def rebuild_index(self) -> None:
+        details: dict[int, list[str]] = {}
+        for r in self.conn.execute("SELECT item_id, key, value FROM item_details ORDER BY sort_order, id"):
+            details.setdefault(r["item_id"], []).append(f"{r['key']} {r['value']}")
+        cats = {r["id"]: r["name"] for r in self.conn.execute("SELECT id, name FROM categories")}
+        names = {str(r["id"]): r["name"] for r in self.conn.execute("SELECT id, name FROM fields")}
+        rows = []
+        for r in self.conn.execute("SELECT id, category_id, subgroup, data FROM items ORDER BY id"):
+            parts = [cats.get(r["category_id"], ""), r["subgroup"]]
+            parts += [f"{names.get(k, '')} {v}" for k, v in json.loads(r["data"] or "{}").items()]
+            parts += details.get(r["id"], [])
+            rows.append(("\n".join(p for p in parts if p), r["id"]))
+        self.conn.execute("DELETE FROM items_fts")
+        self.conn.executemany("INSERT INTO items_fts(content, item_id) VALUES (?, ?)", rows)
+        self.conn.commit()
+
     def _index_item(self, item_id: int) -> None:
+        if self._bulk:
+            return
         item = self.item(item_id)
         self.conn.execute("DELETE FROM items_fts WHERE item_id = ?", (item_id,))
         if item is not None:

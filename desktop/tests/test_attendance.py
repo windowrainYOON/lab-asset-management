@@ -396,3 +396,49 @@ def test_settings_rows_keep_new_keys():
     s = att.AttendanceSettings(late_out=time(2, 0), cutoff=time(8, 0), window=45)
     again = att.parse_settings(s.rows())
     assert (again.late_out, again.cutoff, again.window) == (time(2, 0), time(8, 0), 45)
+
+
+def test_attendance_page_own_record_unless_manager(qtbot, tmp_path, monkeypatch):
+    """A member who is not a manager sees only their own column; a manager sees everyone."""
+    from app.core import people, settings
+    from app.ui import attendance_view as av
+
+    monkeypatch.setattr(settings, "_settings_path", lambda: tmp_path / "s.json")
+    monkeypatch.setattr(av.AttendancePage, "_fetch_calendar", lambda self, force=False: None)
+
+    class Proj:
+        def members(self):
+            return [{"name": "홍길동", "manager": True}, {"name": "김하람"}]
+    book = att.read_book(_book(tmp_path))
+    page = av.AttendancePage()
+    qtbot.addWidget(page)
+    page.month_key = "2026-11"
+    page._cal_cache["2026-11"] = ({}, {})
+    people.set_current_user("김하람")
+    page.set_store(StoreStub(book), Proj(), "출퇴근 기록")
+    t = page.table
+    assert [t.horizontalHeaderItem(c).text() for c in range(t.columnCount())] == ["날짜", "김하람"]
+    assert page.sel_person == "김하람" and page.people.isHidden()
+    assert "김하람 님의 기록만" in page.sub.text()
+    assert page.tiles[3].value.text() == "2회"     # 11/2 and 11/6 late
+    people.set_current_user("홍길동")              # a manager
+    page.refresh()
+    assert t.columnCount() == 3 and not page.people.isHidden()
+    people.set_current_user(people.SHARED_USER)   # a shared Mac: everyone
+    page.refresh()
+    assert t.columnCount() == 3
+
+
+def test_attendance_page_opens_with_real_calendar_worker(qtbot, tmp_path):
+    """Regression: _CalWorker must not shadow QThread.start() (the page never opened)."""
+    from app.ui import attendance_view as av
+
+    book = att.read_book(_book(tmp_path))
+    page = av.AttendancePage()
+    qtbot.addWidget(page)
+    page.month_key = "2026-11"
+    page.set_store(StoreStub(book), None, "출퇴근 기록")   # fetch=True starts the worker
+    assert page.table.isVisible() or page.table.columnCount() == 3
+    for w in list(page._workers):
+        assert callable(w.start)
+        w.wait(5000)

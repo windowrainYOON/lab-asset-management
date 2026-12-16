@@ -24,7 +24,9 @@ from .alerts import confirm_delete
 from .inset import InsetGroup, inset_title
 from .table_model import compact_rows
 from .theme import icons, tokens
-from .widgets import InspectorPanel, Segmented, glass_capsule
+from .widgets import (
+    ROLE_META, Card, EmptyState, InspectorPanel, ListView, PageHeader, Segmented, glass_capsule, status_item,
+)
 
 HOUR_H = 44
 HEAD_H = 34
@@ -33,7 +35,8 @@ WEEKDAYS = "월화수목금토일"
 
 
 def me() -> str:
-    return settings.load_settings().get("requester_name", "").strip()
+    from ..core import people
+    return people.me()
 
 
 def member_names(project) -> list[str]:
@@ -484,50 +487,51 @@ class ReservationPage(QWidget):
         self.selected: Reservation | None = None
         root = QVBoxLayout(self)
         m = tokens.space("margin")
-        root.setContentsMargins(m, tokens.space("space-2"), m, m)
+        root.setContentsMargins(m, m, m, m)  # the canvas top: PageHeader at the window margin
         root.setSpacing(tokens.space("space-2"))
-        head = QHBoxLayout()
-        title = QLabel("장비 예약")
-        title.setObjectName("pageTitle")
-        head.addWidget(title)
-        self.sub = QLabel()
-        self.sub.setObjectName("muted")
-        head.addWidget(self.sub, 1)
-        add_eq = icons.set_icon(QPushButton("장비"), "plus")
-        add_eq.setToolTip("관리할 장비 추가")
-        add_eq.clicked.connect(self.add_equipment)
-        head.addWidget(add_eq)
+        self.header = PageHeader("장비 예약")
         self.seg = Segmented([("day", "일"), ("week", "주")])
         self.seg.set_current(self.view if self.view in ("day", "week") else "week")
         self.seg.changed.connect(self.set_view)
-        head.addWidget(self.seg)
+        self.header.add_filter(self.seg)
         prev = icons.set_icon(QPushButton(), "chevron.left", "이전")
         prev.clicked.connect(lambda: self.step(-1))
         today = QPushButton("오늘")
         today.clicked.connect(self.go_today)
         nxt = icons.set_icon(QPushButton(), "chevron.right", "다음")
         nxt.clicked.connect(lambda: self.step(1))
-        head.addWidget(glass_capsule(prev, today, nxt))
-        root.addLayout(head)
+        self.header.add_filter(glass_capsule(prev, today, nxt))
+        root.addWidget(self.header)
+        root.addSpacing(tokens.space("space-1"))
         body = QHBoxLayout()
         body.setSpacing(tokens.space("space-3"))
         left = QFrame()
         left.setObjectName("card")
         ll = QVBoxLayout(left)
+        lh = QHBoxLayout()
         lt = QLabel("장비")
         lt.setObjectName("sectionTitle")
-        ll.addWidget(lt)
-        self.eq_list = QListWidget()
+        lh.addWidget(lt, 1)
+        add_eq = QPushButton()
+        add_eq.setObjectName("plain")
+        icons.set_icon(add_eq, "plus", "장비 추가")
+        add_eq.setToolTip("관리할 장비 추가")
+        add_eq.clicked.connect(self.add_equipment)
+        lh.addWidget(add_eq)
+        more = QPushButton()
+        more.setObjectName("plain")
+        icons.set_icon(more, "ellipsis.circle", "고른 장비: 편집 · 점검 중 표시 · 삭제")
+        more.clicked.connect(lambda: self._eq_menu(self.eq_list.visualItemRect(self.eq_list.currentItem()).center()
+                                                   if self.eq_list.currentItem() else self.eq_list.rect().topLeft()))
+        lh.addWidget(more)
+        ll.addLayout(lh)
+        self.eq_list = ListView("two")
         self.eq_list.setFixedWidth(220)
         self.eq_list.currentItemChanged.connect(self._eq_changed)
         self.eq_list.setContextMenuPolicy(Qt.CustomContextMenu)
         self.eq_list.customContextMenuRequested.connect(self._eq_menu)
         self.eq_list.itemDoubleClicked.connect(lambda it: self.edit_equipment(it.data(Qt.UserRole)))
         ll.addWidget(self.eq_list, 1)
-        hint = QLabel("우클릭: 장비 편집 · 점검 중으로 표시 · 삭제")
-        hint.setObjectName("muted")
-        hint.setWordWrap(True)
-        ll.addWidget(hint)
         body.addWidget(left)
         center = QFrame()
         center.setObjectName("card")
@@ -544,10 +548,10 @@ class ReservationPage(QWidget):
         self.scroll.setFrameShape(QFrame.NoFrame)
         self.scroll.setWidget(self.grid)
         cl.addWidget(self.scroll, 1)
-        self.empty = QLabel("‘+ 장비’로 관리할 장비를 먼저 추가하세요. 그다음 시간표를 끌어 예약합니다.")
-        self.empty.setObjectName("muted")
-        self.empty.setWordWrap(True)
-        cl.addWidget(self.empty)
+        self.empty = EmptyState("clock", "아직 장비가 없습니다", "장비를 추가한 뒤 시간표를 끌어 예약합니다.",
+                                "장비 추가…")
+        self.empty.button.clicked.connect(self.add_equipment)
+        cl.addWidget(self.empty, 1)
         body.addWidget(center, 1)
         root.addLayout(body, 1)
 
@@ -572,11 +576,8 @@ class ReservationPage(QWidget):
         self.eq_list.blockSignals(True)
         self.eq_list.clear()
         for e in eqs:
-            it = QListWidgetItem(dot_icon(e.color, not e.available), f"{e.name}\n{e.state if not e.available else e.location}")
-            it.setData(Qt.UserRole, e.id)
-            if not e.available:
-                it.setForeground(tokens.text("label-secondary"))
-            self.eq_list.addItem(it)
+            it = self.eq_list.add_row(e.name, e.state if not e.available else e.location, data=e.id,
+                                      icon=dot_icon(e.color, not e.available))
             if e.id == self.eq_id:
                 self.eq_list.setCurrentItem(it)
         if self.eq_list.currentRow() < 0 and eqs:
@@ -587,9 +588,11 @@ class ReservationPage(QWidget):
         week = [r for r in (self.board.between(datetime.combine(days[0], time()),
                                                datetime.combine(days[-1], time()) + timedelta(days=1))
                             if self.board else [])]
-        self.sub.setText(f"장비 {len(eqs)}대 · 이번 {'주' if self.view == 'week' else '날'} 예약 {len(week)}건"
-                         if self.board else "Google Drive 위치 세트를 열면 쓸 수 있습니다")
+        self.header.set_meta(f"장비 {len(eqs)}대 · 이번 {'주' if self.view == 'week' else '날'} 예약 {len(week)}건"
+                             if self.board else "Google Drive 위치 세트를 열면 쓸 수 있습니다")
         self.empty.setVisible(not eqs)
+        self.scroll.setVisible(bool(eqs))
+        self.grid_title.setVisible(bool(eqs))
         self._draw()
         self.changed.emit()
 
@@ -759,10 +762,6 @@ class ReservationPage(QWidget):
         self.draft = None
         self.selected = None
         self.inspector_panel.set_wanted(False)
-        data = settings.load_settings()
-        if r.person and not data.get("requester_name"):
-            data["requester_name"] = r.person
-            settings.save_settings(data)
         self.refresh()
 
     def delete(self, r: Reservation) -> None:
@@ -774,37 +773,28 @@ class ReservationPage(QWidget):
         self.refresh()
 
 
-class ReservationCard(QFrame):
-    """Dashboard: one row per machine — who is using it now (until), the next booking."""
+class ReservationCard(Card):
+    """Dashboard: one row per machine — who is using it now (until), the next booking.
+    A Card: the header and the table stay at the top however tall the row is."""
     open_equipment = Signal(str)
     open_tab = Signal()
     COLS = ["장비", "지금", "다음 예약", "시간"]
 
     def __init__(self):
-        super().__init__()
-        self.setObjectName("card")
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(*[tokens.space("card-pad")] * 4)
-        head = QHBoxLayout()
-        t = QLabel("장비 예약")
-        t.setObjectName("sectionTitle")
-        head.addWidget(t)
-        head.addStretch(1)
-        more = QPushButton("오늘 · 장비 예약 탭 열기")
-        more.setObjectName("plain")
-        more.clicked.connect(self.open_tab.emit)
-        head.addWidget(more)
-        lay.addLayout(head)
+        super().__init__("장비 예약", "모두 보기")
+        self.action.connect(self.open_tab.emit)
+        self.action_btn.setToolTip("장비 예약 탭 열기")
         self.table = QTableWidget(0, len(self.COLS))
         self.table.setHorizontalHeaderLabels(self.COLS)
         self.table.verticalHeader().setVisible(False)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.setSelectionMode(QAbstractItemView.NoSelection)
         self.table.setFocusPolicy(Qt.NoFocus)
+        self.table.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         compact_rows(self.table)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.table.cellClicked.connect(lambda r, _c: self.open_equipment.emit(self._ids[r]))
-        lay.addWidget(self.table)
+        self.add(self.table)
         self._ids: list[str] = []
 
     def set_board(self, board: ReservationBoard | None) -> None:
@@ -826,10 +816,12 @@ class ReservationCard(QFrame):
                     (nxt.when() if nxt and nxt.start.date() != now.date() else
                      f"{nxt.start:%H:%M}–{nxt.end:%H:%M}") if nxt else ""]
             for c, v in enumerate(vals):
-                it = QTableWidgetItem(v)
-                if c == 1 and not e.available:
-                    it.setForeground(tokens.text("orange"))
-                elif c == 1 and not cur:
-                    it.setForeground(tokens.text("label-secondary"))
+                if c == 1:  # StatusIndicator: 점검 중 orange, 사용 중 green, 비어 있음 gray
+                    it = status_item(v, "orange" if not e.available else ("green" if cur else "gray"))
+                else:
+                    it = QTableWidgetItem(v)
+                if c == 3:
+                    it.setFont(tokens.tabular(it.font()))
                 self.table.setItem(r, c, it)
-        self.table.setFixedHeight(self.table.horizontalHeader().height() + max(1, len(eqs)) * self.table.verticalHeader().defaultSectionSize() + 4)
+        self.table.setFixedHeight(self.table.horizontalHeader().height()
+                                  + max(1, len(eqs)) * self.table.verticalHeader().defaultSectionSize() + 2)

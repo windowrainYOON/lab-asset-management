@@ -29,6 +29,28 @@ EVENT_BAR = 3                 # leading color bar of a timed event (Calendar.app
 
 
 # ---- dates ------------------------------------------------------------------------
+
+def event_label(ev) -> str:
+    """The text on an event block: its title, plus the 담당자 for events taken from a
+    schedule picture (many are titled just "발표", the name tells them apart)."""
+    from ..core import people
+    t = getattr(ev, "title", "") or "새 일정"
+    extra = getattr(ev, "extra", None) or {}
+    who = getattr(ev, "assignee_name", "")
+    kind = people.kind_of(ev)
+    if (extra.get("am_import") or kind) and who and who not in t:
+        t = f"{who} · {t}" if kind else f"{t} {who}"
+    short = people.KIND_SHORT.get(kind, "")
+    if short and not t.startswith(short):
+        t = f"{short} · {t}"
+    return t
+
+def people_lead(ev) -> str:
+    """'담당 박세온' on a 전체 미팅 that has 담당 people."""
+    from ..core import people
+    return people.lead_label(ev, [])
+
+
 def week_start(d: date) -> date:
     return d - timedelta(days=(d.weekday() + 1) % 7)
 
@@ -146,6 +168,33 @@ def today_fill() -> tuple[QColor, QColor]:
     return bg, tokens.color("on-accent")
 
 
+CARD_RADIUS = "radius-group"   # the calendar card on the canvas box (11, like the inspector cards)
+
+
+def _card(p: QPainter, rect) -> None:
+    """A self-painted view as one opaque card on the canvas box: canvas outside the rounded
+    corners, region-box inside, and everything after this clipped to the card."""
+    r = QRectF(rect)
+    p.fillRect(r, tokens.color("region-canvas"))
+    path = QPainterPath()
+    rad = tokens.radius(CARD_RADIUS)
+    path.addRoundedRect(r, rad, rad)
+    p.fillPath(path, tokens.color("region-box"))
+    p.setClipPath(path)
+
+
+def _dots(p: QPainter, x: float, y: float, colors: list[str], bg: QColor) -> float:
+    """A row of person dots (several people on one event), ringed in the block's face."""
+    d = tokens.space("space-2")
+    gap = tokens.space("space-1") - 1
+    for c in colors:
+        p.setPen(QPen(bg, 1.5))
+        p.setBrush(QColor(c))
+        p.drawEllipse(QRectF(x, y, d, d))
+        x += d + gap
+    return x
+
+
 # ---- shared bits ---------------------------------------------------------------------
 class _Painted(QWidget):
     """Base for the painted views: events in, signals out."""
@@ -197,7 +246,15 @@ def _pill(p: QPainter, rect: QRectF, ev: Event, current: bool, font: QFont, hove
     r = rect.height() / 2
     p.drawRoundedRect(rect, r, r)
     pad = tokens.space("space-2")
-    _draw_text(p, rect.adjusted(pad, 0, -pad, 0), ev.title or "새 일정", font, fg)
+    dots = getattr(ev, "dots", None) or []
+    end = 0.0
+    if dots:  # several people: their dots at the pill's end
+        d = tokens.space("space-2")
+        span_w = len(dots) * (d + tokens.space("space-1") - 1)
+        if span_w < rect.width() / 2:
+            end = span_w + tokens.space("space-1")
+            _dots(p, rect.right() - pad - span_w, rect.center().y() - d / 2, dots, bg)
+    _draw_text(p, rect.adjusted(pad, 0, -pad - end, 0), event_label(ev), font, fg)
 
 
 # ---- day header (주) ------------------------------------------------------------------
@@ -230,7 +287,6 @@ class DayHeader(QWidget):
     def paintEvent(self, _e) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        p.fillRect(self.rect(), tokens.color("region-box"))
         n = max(1, len(self.days))
         w = (self.width() - self.gutter - self.right_pad) / n
         big = _font("mac-title-3")
@@ -248,7 +304,9 @@ class DayHeader(QWidget):
             x0 = cell.center().x() - total / 2
             weekend = d.weekday() >= 5
             sec = tokens.text("label-secondary")
-            _draw_text(p, QRectF(x0, 0, fm_w, self.height()), wd, small, sec if weekend else tokens.color("label"))
+            red = readable(QColor(tokens.fill_for_text("red")), tokens.color("region-box"))
+            _draw_text(p, QRectF(x0, 0, fm_w, self.height()), wd, small,
+                       red if d == today else sec if weekend else tokens.color("label"))
             nrect = QRectF(x0 + fm_w, (self.height() - dia) / 2, max(fm_n, dia), dia)
             if d == today:
                 bg, fg = today_fill()
@@ -361,7 +419,6 @@ class AllDayRow(_Painted):
     def paintEvent(self, _e) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        p.fillRect(self.rect(), tokens.color("region-box"))
         _draw_text(p, QRectF(0, 0, self.gutter - tokens.space("space-2"), self.lane_h() + 2 * tokens.space("space-1")),
                    "종일", _font("mac-footnote"), tokens.text("label-secondary"), Qt.AlignRight | Qt.AlignVCenter)
         w = self._col_w()
@@ -380,12 +437,160 @@ class AllDayRow(_Painted):
         p.drawLine(QPointF(0, self.height() - 0.5), QPointF(self.width(), self.height() - 0.5))
 
 
+class DutyLane(AllDayRow):
+    """당번 줄 (2026-12-04): the 업무 tab's 당번 turns in a lane of their own under the day
+    headers, a disclosure triangle (10) before its name folds it to thin color strips."""
+
+    toggled = Signal(bool)
+    MAX_LANES = 3
+
+    def __init__(self, gutter: int, parent=None):
+        super().__init__(gutter, parent)
+        self.open = True
+
+    BAR_H = 26  # E4: 당번 막대 26, 사람 동그라미 18
+
+    def lane_h(self) -> int:
+        return self.BAR_H if self.open else tokens.space("space-1")
+
+    def set_open(self, on: bool) -> None:
+        self.open = on
+        self._layout()
+
+    def _layout(self) -> None:
+        super()._layout()
+        if not self.open:
+            self.setFixedHeight(max(1, len({l for *_x, l in self._lanes}) or 1) * (self.lane_h() + 2) + 2 * tokens.space("space-2"))
+        self.setMinimumHeight(max(self.height(), self.BAR_H + 2 * tokens.space("space-1") if self.open else 0))
+
+    def _rect(self, a: int, b: int, lane: int) -> QRectF:
+        if self.open:
+            return super()._rect(a, b, lane)
+        w = self._col_w()
+        y = tokens.space("space-2") + lane * (self.lane_h() + 2)
+        return QRectF(self.gutter + a * w + 2, y, (b - a + 1) * w - 4, self.lane_h())
+
+    def mousePressEvent(self, e) -> None:
+        if e.position().x() < self.gutter:
+            self.open = not self.open
+            self._layout()
+            self.toggled.emit(self.open)
+            return
+        super().mousePressEvent(e)
+
+    def paintEvent(self, _e) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        sec = tokens.text("label-secondary")
+        h = (self.BAR_H + 2 * tokens.space("space-1")) if self.open else self.height()
+        # disclosure triangle (10) + 당번
+        tri = 10
+        x0 = tokens.space("space-2")
+        cy = min(h, self.height()) / 2
+        path = QPainterPath()
+        if self.open:
+            path.moveTo(x0, cy - tri / 4)
+            path.lineTo(x0 + tri, cy - tri / 4)
+            path.lineTo(x0 + tri / 2, cy + tri / 3)
+        else:
+            path.moveTo(x0 + tri / 4, cy - tri / 2)
+            path.lineTo(x0 + tri / 4, cy + tri / 2)
+            path.lineTo(x0 + tri - tri / 8, cy)
+        path.closeSubpath()
+        p.setPen(Qt.NoPen)
+        p.setBrush(sec)
+        p.drawPath(path)
+        _draw_text(p, QRectF(x0 + tri + 4, 0, self.gutter - x0 - tri - 6, min(h, self.height())),
+                   "당번", _font("mac-footnote", 600), sec, Qt.AlignLeft | Qt.AlignVCenter)
+        w = self._col_w()
+        p.setPen(self._sep())
+        for i in range(1, len(self.days)):
+            x = self.gutter + i * w + 0.5
+            p.drawLine(QPointF(x, 0), QPointF(x, self.height()))
+        if self.open:
+            for ev, a, b, lane in self._lanes:
+                _duty_bar(p, self._rect(a, b, lane), ev, self._is_current(ev), ev is self._hover)
+            for c, n in self._more.items():
+                r = self._rect(c, c, self.MAX_LANES)
+                _draw_text(p, r.adjusted(tokens.space("space-2"), 0, 0, 0), f"+{n}개 더", _font("mac-callout"),
+                           tokens.text("label-secondary"))
+        else:
+            for ev, a, b, lane in self._lanes:
+                r = self._rect(a, b, lane)
+                p.setPen(Qt.NoPen)
+                p.setBrush(base_color(ev))
+                p.drawRoundedRect(r, r.height() / 2, r.height() / 2)
+        p.setPen(QPen(tokens.color("separator"), 1))
+        p.drawLine(QPointF(0, self.height() - 0.5), QPointF(self.width(), self.height() - 0.5))
+
+
+def _duty_bar(p: QPainter, rect: QRectF, ev: Event, selected: bool, hover: bool) -> None:
+    """E4 당번 막대: the project's tint with a 3px edge in its color, people as 18 circles
+    (나 first), '업무 · 사람들' in semibold, ✓ marks at the end. My turn running today gets a
+    2px accent ring."""
+    x = getattr(ev, "extra", None) or {}
+    col = base_color(ev)
+    bg = tokens.mix(tokens.color("region-box"), col, 0.30 if (hover or selected) else 0.22)
+    fg = tokens.mix(tokens.text("label"), col, 0.5)
+    rad = 7
+    path = QPainterPath()
+    path.addRoundedRect(rect, rad, rad)
+    p.save()
+    p.setPen(Qt.NoPen)
+    p.setBrush(bg)
+    p.drawPath(path)
+    p.setClipPath(path)
+    p.setBrush(col)
+    p.drawRect(QRectF(rect.left(), rect.top(), 3, rect.height()))
+    p.restore()
+    span = x.get("span")
+    me = x.get("me") or ""
+    mine_now = bool(me and me in (x.get("people") or []) and span and span[0] <= date.today() <= span[1])
+    if mine_now or selected:
+        p.setPen(QPen(tokens.color("accent"), 2))
+        p.setBrush(Qt.NoBrush)
+        p.drawRoundedRect(rect.adjusted(1, 1, -1, -1), rad - 1, rad - 1)
+    left = rect.left() + 3 + tokens.space("space-2") - 2
+    d = min(18, rect.height() - 4)
+    cy = rect.center().y()
+    small = _font("mac-caption-2", 700)
+    if d < 16:
+        small.setPixelSize(max(8, int(d * 0.6)))
+    for i, (init, c) in enumerate((x.get("avatars") or [])[:3]):
+        if left + d > rect.right() - 24:
+            break
+        r = QRectF(left, cy - d / 2, d, d)
+        p.setPen(QPen(bg, 1.5))
+        p.setBrush(QColor(c) if QColor(c).isValid() else col)
+        p.drawEllipse(r)
+        _draw_text(p, r, init, small, QColor("white"), Qt.AlignCenter)
+        left += d - 2 if i < 2 else d
+    left += 4
+    names = ["나" if n == me else n for n in sorted(x.get("people") or [], key=lambda n: n != me)]
+    label = f"{x.get('project') or ev.title} · {', '.join(names)}" if names else (x.get("project") or ev.title)
+    checks = x.get("checks") or {}
+    marks = "  ".join(f"{'나' if n == me else n} {int(v[5:7])}/{int(v[8:10])}" for n, v in checks.items() if len(v) == 10)
+    bold = _font("mac-callout", 600)
+    right = rect.right() - tokens.space("space-2")
+    if marks:
+        fm = QFontMetrics(bold)
+        mw = fm.horizontalAdvance("✓ " + marks) + 6
+        if mw < (right - left) / 2:
+            tick_w = fm.horizontalAdvance("✓ ")
+            _draw_text(p, QRectF(right - mw, rect.top(), tick_w, rect.height()), "✓", bold, tokens.color("green"))
+            _draw_text(p, QRectF(right - mw + tick_w, rect.top(), mw - tick_w, rect.height()), marks, bold,
+                       tokens.text("label"))
+            right -= mw + tokens.space("space-2")
+    _draw_text(p, QRectF(left, rect.top(), max(0, right - left), rect.height()), label, bold, fg)
+
+
 # ---- hourly grid (일 / 주) --------------------------------------------------------------
 @dataclass
 class _Block:
     ev: Event
     col: int
     rect: QRectF
+    layer: int = 0   # > 0: cascaded over an earlier, overlapping event
 
 
 class TimeGrid(_Painted):
@@ -407,7 +612,8 @@ class TimeGrid(_Painted):
 
     @staticmethod
     def hour_h() -> int:
-        return 2 * tokens.space("row-compact")  # 48 per hour: a 30-minute event fits one line
+        # 44 per hour (control-md + space-4): a 30-minute event still fits one line
+        return tokens.space("control-md") + tokens.space("space-4")
 
     @staticmethod
     def top() -> int:
@@ -474,11 +680,15 @@ class TimeGrid(_Painted):
                         cols.append(e)
                     placed.append((s, e, ev, k))
                 n = max(1, len(cols))
+                # overlapping events cascade like Calendar.app: a later one is indented 30 % and
+                # laid over the earlier one, so the earlier title line stays readable
+                step = min(w * 0.3, w * 0.6 / max(1, n - 1))
                 for s, e, ev, k in placed:
                     y0 = self.y_of(s)
                     y1 = self.y_of(e) if e < day0 + timedelta(days=1) else self.top() + 24 * self.hour_h()
-                    x = self.gutter + ci * w + k * w / n + 1
-                    self.blocks.append(_Block(ev, ci, QRectF(x, y0 + 1, w / n - 3, max(min_h, y1 - y0 - 2))))
+                    x = self.gutter + ci * w + k * step + 1
+                    self.blocks.append(_Block(ev, ci, QRectF(x, y0 + 1, w - k * step - 3,
+                                                             max(min_h, y1 - y0 - 2)), k))
 
             for s, e, ev in segs:
                 if cluster and s >= cluster_end:
@@ -569,8 +779,13 @@ class TimeGrid(_Painted):
     def paintEvent(self, _e) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        p.fillRect(self.rect(), tokens.color("region-box"))
         hh = self.hour_h()
+        w = self._col_w()
+        today = date.today()
+        if today in self.days and len(self.days) > 1:  # today's column: a faint red
+            ci = self.days.index(today)
+            p.fillRect(QRectF(self.gutter + ci * w, self.top(), w, 24 * hh),
+                       tokens.mix(tokens.color("region-box"), QColor(tokens.fill_for_text("red")), 0.04))
         small = _font("mac-footnote")
         sec = tokens.text("label-secondary")
         sep = self._sep()
@@ -583,7 +798,6 @@ class TimeGrid(_Painted):
             if 0 < h < 24 and (now_y is None or abs(now_y - y) > hh / 3):  # the time badge replaces it
                 _draw_text(p, QRectF(0, y - hh / 2, self.gutter - tokens.space("space-2"), hh), hour_label(h), small, sec,
                            Qt.AlignRight | Qt.AlignVCenter)
-        w = self._col_w()
         p.setPen(sep)
         for i in range(len(self.days) + 1):
             x = self.gutter + i * w + 0.5
@@ -603,6 +817,10 @@ class TimeGrid(_Painted):
                 sub = fg
             path = QPainterPath()
             path.addRoundedRect(r, rad, rad)
+            if b.layer:  # a ring in the card's face sets it apart from the event under it
+                p.setPen(QPen(tokens.color("region-box"), 1.5))
+                p.setBrush(Qt.NoBrush)
+                p.drawPath(path)
             p.save()
             p.setClipPath(path)  # rounded containers clip what is inside them
             p.fillRect(r, bg)
@@ -610,14 +828,25 @@ class TimeGrid(_Painted):
                 p.fillRect(QRectF(r.left(), r.top(), EVENT_BAR, r.height()), base_color(ev))
             line = QFontMetrics(title_f).height()
             tx = r.adjusted(EVENT_BAR + pad + 1, pad / 2, -pad, 0)
+            dots = getattr(ev, "dots", None) or []
+            if dots and r.height() < 3 * line + pad:  # no line of its own: dots after the title
+                dw = len(dots) * (tokens.space("space-2") + tokens.space("space-1") - 1)
+                if dw < tx.width() / 2:
+                    _dots(p, tx.right() - dw, tx.top() + (line - tokens.space("space-2")) / 2, dots, bg)
+                    tx.setRight(tx.right() - dw - tokens.space("space-1"))
+                dots = []
             if r.height() < 2 * line + pad:  # one line: title and time side by side
                 _draw_text(p, QRectF(tx.left(), r.top(), tx.width(), min(r.height(), line + pad)),
-                           ev.title or "새 일정", title_f, fg)
+                           event_label(ev), title_f, fg)
             else:
-                _draw_text(p, QRectF(tx.left(), tx.top(), tx.width(), line), ev.title or "새 일정", title_f, fg)
+                _draw_text(p, QRectF(tx.left(), tx.top(), tx.width(), line), event_label(ev), title_f, fg)
                 y = tx.top() + line
-                _draw_text(p, QRectF(tx.left(), y, tx.width(), line), range_label(ev), sub_f, sub)
-                if ev.location and r.height() >= 3 * line + pad:
+                lead = people_lead(ev)
+                _draw_text(p, QRectF(tx.left(), y, tx.width(), line),
+                           range_label(ev) + (f" · {lead}" if lead else ""), sub_f, sub)
+                if dots:  # several people: a dot each, on their own line
+                    _dots(p, tx.left(), y + line + tokens.space("space-1") / 2, dots, bg)
+                elif ev.location and r.height() >= 3 * line + pad:
                     _draw_text(p, QRectF(tx.left(), y + line, tx.width(), line), ev.location, sub_f, sub)
             p.restore()
         if self._preview:
@@ -669,20 +898,30 @@ class TimeView(QWidget):
         super().__init__(parent)
         from PySide6.QtWidgets import QScrollArea
         gutter = 2 * tokens.space("control-md") + tokens.space("space-2")
+        # one opaque card on the canvas box (#calCard in base.qss: region-box, radius 11)
+        self.setObjectName("calCard")
+        self.setAttribute(Qt.WA_StyledBackground, True)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
         self.header = DayHeader(gutter)
+        self.duty = DutyLane(gutter)
+        self.duty.setVisible(False)
         self.allday = AllDayRow(gutter)
         self.grid = TimeGrid(gutter)
         self.scroll = QScrollArea()
+        self.scroll.setObjectName("timeScroll")
         self.scroll.setWidgetResizable(True)
         self.scroll.setWidget(self.grid)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOn)
-        pad = self.scroll.verticalScrollBar().sizeHint().width()
-        self.header.right_pad = self.allday.right_pad = pad
+        from PySide6.QtWidgets import QStyle
+        overlay = bool(self.style().styleHint(QStyle.SH_ScrollBar_Transient, None, self))
+        # macOS overlay scroll bars take no room; a classic bar is kept on so columns line up
+        self.scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded if overlay else Qt.ScrollBarAlwaysOn)
+        pad = 0 if overlay else self.scroll.verticalScrollBar().sizeHint().width()
+        self.header.right_pad = self.allday.right_pad = self.duty.right_pad = pad
         lay.addWidget(self.header)
+        lay.addWidget(self.duty)
         lay.addWidget(self.allday)
         lay.addWidget(self.scroll, 1)
         self._scrolled = False
@@ -691,11 +930,21 @@ class TimeView(QWidget):
         self.header.setVisible(len(days) > 1)
         self.header.set_days(days)
         self.allday.set_days(days)
+        self.duty.set_days(days)
         self.grid.set_days(days)
 
-    def set_events(self, events, current) -> None:
-        self.allday.set_events(events, current)
-        self.grid.set_events(events, current)
+    def set_events(self, events, current, duty: list | None = None) -> None:
+        """`duty`: the 당번 turns for their own lane (None = no lane: they stay in 종일)."""
+        if duty is not None:
+            ids = {id(e) for e in duty}
+            rest = [e for e in events if id(e) not in ids and not (getattr(e, "extra", None) or {}).get("duty")]
+            self.duty.setVisible(True)
+            self.duty.set_events(duty, current)
+        else:
+            rest = events
+            self.duty.setVisible(False)
+        self.allday.set_events(rest, current)
+        self.grid.set_events(rest, current)
 
     def scroll_to_morning(self) -> None:
         """Open at 8 o'clock (or an hour before now when that is later), like Calendar."""
@@ -706,7 +955,7 @@ class TimeView(QWidget):
             self._scrolled = True
 
     def views(self) -> list[_Painted]:
-        return [self.allday, self.grid]
+        return [self.duty, self.allday, self.grid]
 
 
 # ---- month ---------------------------------------------------------------------------
@@ -720,6 +969,44 @@ class MonthGrid(_Painted):
         self._rows: list[tuple[QRectF, Event]] = []
         self._more: list[tuple[QRectF, date]] = []
         self._hover: Event | None = None
+        self.duty: list[Event] | None = None   # 당번 줄 (F2): None = no lane
+        self.duty_open = True
+
+    DUTY_BAR = 18     # 월 보기 당번 막대 (줄 높이 22)
+    DUTY_THIN = 5     # 접었을 때 색 띠
+    DUTY_MAX = 3
+
+    def set_duty(self, duty: list[Event] | None, open_: bool = True) -> None:
+        self.duty = duty
+        self.duty_open = open_
+        self.update()
+
+    def _duty_week(self, ws: date) -> list[tuple[Event, int, int, int]]:
+        """The 당번 bars of the week starting ws: (event, first col, last col, lane)."""
+        we = ws + timedelta(days=6)
+        rows = []
+        for ev in self.duty or []:
+            s, e = span(ev)
+            s, e = (s.date() if isinstance(s, datetime) else s), (e.date() if isinstance(e, datetime) else e)
+            if ev.all_day and isinstance(span(ev)[1], datetime) and e > s and span(ev)[1].time() == time(0):
+                e -= timedelta(days=1)
+            if e < ws or s > we:
+                continue
+            rows.append((ev, max(0, (s - ws).days), min(6, (e - ws).days)))
+        rows.sort(key=lambda r: (r[1], -(r[2] - r[1])))
+        ends: list[int] = []
+        out = []
+        for ev, a, b in rows:
+            for lane, end in enumerate(ends):
+                if end < a:
+                    ends[lane] = b
+                    break
+            else:
+                lane = len(ends)
+                ends.append(b)
+            if lane < self.DUTY_MAX:
+                out.append((ev, a, b, lane))
+        return out
 
     def set_month(self, month: date, selected_day: date | None) -> None:
         self.month = month.replace(day=1)
@@ -788,7 +1075,7 @@ class MonthGrid(_Painted):
     def paintEvent(self, _e) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        p.fillRect(self.rect(), tokens.color("region-box"))
+        _card(p, self.rect())
         sec = tokens.text("label-secondary")
         w = self.width() / 7
         hf = _font("mac-callout", 600)
@@ -798,7 +1085,13 @@ class MonthGrid(_Painted):
         start = month_grid_start(self.month)
         today = date.today()
         by_day: dict[date, list[Event]] = {}
+        lanes_of: dict[int, list] = {}
+        if self.duty is not None:
+            for wk in range(6):
+                lanes_of[wk] = self._duty_week(start + timedelta(days=7 * wk))
         for ev in self.events:
+            if self.duty is not None and (getattr(ev, "extra", None) or {}).get("duty"):
+                continue  # 당번 sits in its own lane, not in the day cells
             for d in days_of(ev):
                 by_day.setdefault(d, []).append(ev)
         self._rows, self._more = [], []
@@ -836,6 +1129,10 @@ class MonthGrid(_Painted):
                 p.drawRect(c.adjusted(1, 1, -2, -2))
             evs = sorted(by_day.get(d, []), key=lambda e: (not is_long(e), span(e)[0]))
             y = nrect.bottom() + tokens.space("space-1")
+            wl = lanes_of.get(i // 7) or []
+            if wl:
+                n = max(l for *_x, l in wl) + 1
+                y += n * ((self.DUTY_BAR if self.duty_open else self.DUTY_THIN) + 4) + 2
             room = int((c.bottom() - y - tokens.space("space-1")) // row_h)
             show = evs if len(evs) <= room else evs[:max(0, room - 1)]
             for ev in show:
@@ -860,7 +1157,7 @@ class MonthGrid(_Painted):
                     tl = time_label(s) if s.date() == d else ""
                     tw = QFontMetrics(time_f).horizontalAdvance(tl) + pad / 2 if tl else 0
                     _draw_text(p, QRectF(r.left() + pad / 2 + dot + pad / 2, r.top(), r.width() - dot - pad - tw, r.height()),
-                               ev.title or "새 일정", ev_f, fg)
+                               event_label(ev), ev_f, fg)
                     if tl:
                         _draw_text(p, QRectF(r.right() - tw, r.top(), tw - pad / 4, r.height()), tl, time_f,
                                    fg if cur else tokens.text("label-secondary", "region-box" if inside else "region-canvas"),
@@ -871,6 +1168,22 @@ class MonthGrid(_Painted):
                 r = QRectF(c.left() + pad, y, c.width() - 2 * pad, row_h - 2)
                 _draw_text(p, r, f"{len(evs) - len(show)}개 더", time_f, tokens.text("label-secondary"))
                 self._more.append((r, d))
+        # 당번 줄 (F2): one lane per week right under the day numbers, bars across the days
+        dia = tokens.space("control-md")
+        for wk, wl in lanes_of.items():
+            c0 = self._cell(wk * 7)
+            top = c0.top() + tokens.space("space-1") + dia + tokens.space("space-1")
+            hh = self.DUTY_BAR if self.duty_open else self.DUTY_THIN
+            for ev, a_, b_, lane in wl:
+                ca, cb = self._cell(wk * 7 + a_), self._cell(wk * 7 + b_)
+                r = QRectF(ca.left() + 3, top + lane * (hh + 4), cb.right() - ca.left() - 6, hh)
+                if self.duty_open:
+                    _duty_bar(p, r, ev, self._is_current(ev), ev is self._hover)
+                    self._rows.append((r, ev))
+                else:
+                    p.setPen(Qt.NoPen)
+                    p.setBrush(base_color(ev))
+                    p.drawRoundedRect(r, r.height() / 2, r.height() / 2)
 
 
 # ---- year ----------------------------------------------------------------------------
@@ -902,7 +1215,7 @@ class YearGrid(_Painted):
     def paintEvent(self, _e) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        p.fillRect(self.rect(), tokens.color("region-box"))
+        _card(p, self.rect())
         counts: dict[date, int] = {}
         for ev in self.events:
             for d in days_of(ev):
@@ -971,8 +1284,12 @@ class MiniMonth(QWidget):
         self.month = date.today().replace(day=1)
         self.selected: date | None = date.today()
         self.marked: set[date] = set()
+        self.week = False  # the week view: the chosen day's whole week gets a band
+        self.setObjectName("miniCard")  # a card like the calendar's (base.qss)
+        self.setAttribute(Qt.WA_StyledBackground, True)
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
+        pad = tokens.space("space-2")
+        lay.setContentsMargins(pad, pad, pad, pad)
         lay.setSpacing(tokens.space("space-1"))
         head = QHBoxLayout()
         self.title = QLabel()
@@ -1037,6 +1354,15 @@ class _MiniDays(QWidget):
             _draw_text(p, QRectF(i * w, 0, w, h), wd, _font("mac-footnote", 600), sec, Qt.AlignCenter)
         start = month_grid_start(self.owner.month)
         today = date.today()
+        sel = self.owner.selected
+        if self.owner.week and sel is not None:
+            i = (sel - start).days
+            if 0 <= i < 42:
+                row = self._cell(i - i % 7)
+                band = QRectF(0, row.top() + 1, self.width(), row.height() - 2)
+                p.setPen(Qt.NoPen)
+                p.setBrush(tokens.color("fill-secondary"))
+                p.drawRoundedRect(band, band.height() / 2, band.height() / 2)
         for i in range(42):
             d = start + timedelta(days=i)
             r = self._cell(i)
@@ -1046,7 +1372,7 @@ class _MiniDays(QWidget):
             bold = d in self.owner.marked
             f = _font("mac-callout", 600 if bold or d == today else None)
             if d == self.owner.selected:
-                bg, fg = today_fill() if d == today else (tokens.color("label"), tokens.color("region-box"))
+                bg, fg = today_fill() if d == today else (tokens.color("fill"), tokens.color("label"))
                 p.setPen(Qt.NoPen)
                 p.setBrush(bg)
                 p.drawEllipse(circ)
@@ -1059,15 +1385,22 @@ class _MiniDays(QWidget):
 
 # ---- calendar list -------------------------------------------------------------------------
 class CalendarCheck(QAbstractButton):
-    """One calendar: a check square in the calendar's color + its name (show / hide its events)."""
+    """One calendar: a check square in the calendar's color + its name (show / hide its events).
+    A person's calendar (cal["person"]) may carry a trailing badge such as 나 and a menu."""
+    menu_requested = Signal(dict, QPoint)
 
     def __init__(self, cal: dict, parent=None):
         super().__init__(parent)
         self.cal = cal
         self.setCheckable(True)
         self.setText(cal.get("name") or cal["id"])
-        self.setToolTip(("보기만 가능 · " if not cal.get("writable", True) else "") + "눌러서 보이기/숨기기")
+        tip = cal.get("tip") or (("보기만 가능 · " if not cal.get("writable", True) else "") + "눌러서 보이기/숨기기")
+        self.setToolTip(tip)
         self.setCursor(Qt.PointingHandCursor)
+
+    def contextMenuEvent(self, e) -> None:  # noqa: N802
+        if self.cal.get("person"):
+            self.menu_requested.emit(self.cal, e.globalPos())
 
     def sizeHint(self) -> QSize:
         return QSize(tokens.space("sidebar-width"), tokens.space("row"))
@@ -1095,12 +1428,25 @@ class CalendarCheck(QAbstractButton):
             p.setPen(QPen(c, 1.5))
             p.setBrush(Qt.NoBrush)
             p.drawRoundedRect(box.adjusted(0.75, 0.75, -0.75, -0.75), rad, rad)
-        _draw_text(p, QRectF(box.right() + tokens.space("gap-tight"), 0, self.width() - box.right(), self.height()),
-                   self.text(), _font("mac-body"), tokens.color("label"))
+        end = self.width() - tokens.space("row-pad")
+        badge = self.cal.get("badge") or ""
+        if badge:
+            bf = _font("mac-caption-1", 600)
+            bw = QFontMetrics(bf).horizontalAdvance(badge) + 8
+            brect = QRectF(end - bw, (self.height() - 16) / 2, bw, 16)
+            p.setPen(QPen(tokens.color("separator"), 1))
+            p.setBrush(Qt.NoBrush)
+            p.drawRoundedRect(brect.adjusted(0.5, 0.5, -0.5, -0.5), 5, 5)
+            _draw_text(p, brect, badge, bf, tokens.text("label-secondary"), Qt.AlignCenter)
+            end = brect.left() - tokens.space("gap-tight")
+        x0 = box.right() + tokens.space("gap-tight")
+        _draw_text(p, QRectF(x0, 0, end - x0, self.height()), self.text(), _font("mac-body"), tokens.color("label"))
 
 
 class CalendarList(QWidget):
+    """The calendars to show, in groups (cal["group"]: Google 캘린더 · 구성원 · 연구실 앱)."""
     toggled = Signal()
+    person_menu = Signal(dict, QPoint)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -1114,15 +1460,30 @@ class CalendarList(QWidget):
         self.checks: list[CalendarCheck] = []
 
     def set_calendars(self, cals: list[dict], hidden: set[str]) -> None:
-        for c in self.checks:
+        for c in self.checks + getattr(self, "_heads", []):
             c.hide()
             c.setParent(None)
             c.deleteLater()
         self.checks = []
+        self._heads = []
+        group = None
         for cal in cals:
+            g = cal.get("group") or "Google 캘린더"
+            if g != group:
+                if group is None:
+                    self.title.setText(g)
+                else:
+                    head = QLabel(g)
+                    head.setObjectName("groupHeader")
+                    head.setContentsMargins(tokens.space("row-pad"), tokens.space("gap-group"), 0,
+                                            tokens.space("space-1"))
+                    self.lay.addWidget(head)
+                    self._heads.append(head)
+                group = g
             b = CalendarCheck(cal)
             b.setChecked(cal["id"] not in hidden)
             b.toggled.connect(lambda _on: self.toggled.emit())
+            b.menu_requested.connect(self.person_menu)
             self.lay.addWidget(b)
             self.checks.append(b)
 

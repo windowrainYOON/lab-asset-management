@@ -334,6 +334,75 @@ def test_window_pages_search_and_personal_classes(tmp_path, monkeypatch):
     win.close()
 
 
+# ---- 데일리 브리핑 (2026-12-03) -----------------------------------------------------------
+def test_daily_briefing_parts_and_config(tmp_path):
+    from datetime import time as dtime
+    from app.core import attendance as att
+    from app.core.notices import Notice
+    from app.core.services.ops_briefing import config, daily_mail, too_late
+    from app.core.work import WorkBoard, WorkProject, WorkTask
+    from app.integrations.gcalendar import Event
+
+    old = config({"enabled": True, "time": "09:00", "weekdays": [0, 2], "last_sent": "2026-12-01"})
+    assert old["time"] == "08:00" and old["weekdays"] == [0, 1, 2, 3, 4] and old["enabled"]
+    assert old["last_sent"] == "2026-12-01" and all(old["parts"].values())
+    kept = config(old | {"time": "07:45", "parts": {"notices": False}})
+    assert kept["time"] == "07:45" and kept["parts"]["notices"] is False and kept["parts"]["me"] is True
+    assert too_late(kept, datetime(2026, 12, 3, 10, 5)) and not too_late(kept, datetime(2026, 12, 3, 8, 0))
+    assert not too_late(kept | {"late_limit": ""}, datetime(2026, 12, 3, 23, 0))
+
+    today = date(2026, 12, 3)  # Thursday
+    members = [{"name": "홍길동", "email": "h@x.org", "manager": True}, {"name": "박민서", "email": "p@x.org"},
+               {"name": "강예린", "email": "k@x.org"}]
+    res = ReservationBoard(None, tmp_path)
+    res.load()
+    res.save_equipment(Equipment("e1", "Confocal", "B204"))
+    t = datetime.combine(today, dtime(13, 0))
+    res.save_reservation(Reservation("r1", "e1", "", "박민서", t, t + timedelta(hours=2), "imaging"))
+    work = WorkBoard(None, tmp_path, local=tmp_path / "w.xlsx")
+    work.projects = [WorkProject(id="p1", name="액체질소", members=["홍길동", "박민서"])]
+    work.tasks = [WorkTask(id="t1", project_id="p1", date=today.isoformat(), assignee="박민서")]
+    leave = Event(id="v", title="연차", start=today, end=today + timedelta(days=1), all_day=True,
+                  assignee="k@x.org", assignee_name="강예린", extra={"am_kind": "leave", "am_leave": "full"})
+    official = Event(id="o", title="장비 점검", start=today + timedelta(days=1),
+                     end=today + timedelta(days=2), all_day=True, assignee="all", extra={"am_kind": "official"})
+    notices = [Notice(title="안전교육", author="홍길동", readers=["홍길동"]), Notice(title="옛 공지", readers=["박민서"])]
+    reqs = OrderRequestBoard(None, tmp_path)
+    reqs.load()
+    reqs.save(OrderRequest(date="2026-11-27 10:00", requester="박민서", item="Opti-MEM", qty="4", owner="홍길동"))
+
+    class _Store:  # attendance: 2026-12-02 (Wed) 홍길동 on time, 박민서 late
+        book = att.Book()
+    yesterday = date(2026, 12, 2)
+    _Store.book.months["2026-12"] = att.Month("2026-12", ["홍길동", "박민서"],
+                                              {yesterday: {"홍길동": dtime(8, 50), "박민서": dtime(10, 12)}})
+
+    src = dict(reservations=res, work=work, order_requests=reqs, events=[leave, official])
+    boss = daily_mail(members[0], today=today, cfg=config({"v": 2}), manager=True, members=members,
+                      notices=notices, attendance=_Store, **src)
+    assert boss is not None
+    subject, html, text = boss
+    assert "데일리 브리핑" in subject
+    assert "강예린 (연차)" in text and "당번" in text and "Confocal" in text
+    assert "옛 공지" in text and "안전교육" not in text.split("[안 읽은 공지]")[1]
+    assert "■ 매니저" in text and "박민서 10:12" in text and "Opti-MEM × 4" in text and "장비 점검" in text
+    member = daily_mail(members[1], today=today, cfg=config({"v": 2}), manager=False, members=members,
+                        notices=notices, **src)[2]
+    assert "■ 매니저" not in member and "안전교육" in member
+    quiet = config({"v": 2, "skip_empty": True})
+    assert daily_mail({"name": "외부", "email": "o@x.org"}, today=today, cfg=quiet, members=members, notices=notices, **src) is None
+
+
+def test_daily_briefing_test_send_always_has_a_mail():
+    from app.core.services.ops_briefing import config, daily_mail
+    quiet = config({"v": 2, "skip_empty": True})
+    who = {"name": "외부", "email": "o@x.org"}
+    assert daily_mail(who, today=date(2026, 12, 3), cfg=quiet) is None
+    got = daily_mail(who, today=date(2026, 12, 3), cfg=quiet, force=True)
+    assert got is not None and "챙길 것이 없어요" in got[2]
+
+
+
 def test_reservation_over_several_days(tmp_path, monkeypatch):
     """A booking may run past 24 h: the inspector's 시작/끝 each carry a date."""
     from PySide6.QtWidgets import QApplication

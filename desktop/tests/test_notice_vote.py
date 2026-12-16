@@ -153,9 +153,135 @@ def test_reader_view_votes(tmp_path, monkeypatch):
     assert b.notices[0].poll.voters == []
     # writing: the poll settings stay folded until 투표 붙이기 is checked
     page.new_notice()
-    assert not page.poll_area.isVisibleTo(page)
-    page.poll_check.setChecked(True)
-    assert page.poll_area.isVisibleTo(page) and page.opt_rows.count() == 2
+    d = page.compose.poll
+    assert not d.body.isVisibleTo(d)
+    d.check.setChecked(True)
+    assert d.body.isVisibleTo(d) and d.opt_rows.count() == 2
+
+
+def test_schedule_and_mail_columns(tmp_path):
+    from app.core.notices import read_notices, visible, write_notices, newest
+    later = Notice(id="s1", title="예약", date="2099-01-01 09:00", publish_at="2099-01-01 09:00",
+                   mail_to=["김", "이"])
+    now = Notice(id="n1", title="지금", date="2026-12-01 10:00")
+    path = tmp_path / "n.xlsx"
+    write_notices(path, [later, now])
+    back = {n.id: n for n in read_notices(path)}
+    assert back["s1"].publish_at == "2099-01-01 09:00" and back["s1"].mail_to == ["김", "이"]
+    assert back["s1"].scheduled() and not back["n1"].scheduled()
+    assert [n.id for n in visible(list(back.values()))] == ["n1"]
+    assert [n.id for n in newest(list(back.values()))] == ["n1"]
+    assert not back["s1"].scheduled(now="2099-01-01 09:00")
+
+
+def test_edit_keeps_mailed_stamp(tmp_path):
+    b = board(tmp_path, Notice(id="n1", title="t", mail_to=["김"], mailed="2026-12-04 09:03"))
+    n = Notice(**{**b.notices[0].__dict__})
+    n.title, n.mailed = "t2", ""
+    b.upsert(n)
+    assert b.notices[0].mailed == "2026-12-04 09:03" and b.notices[0].title == "t2"
+
+
+def test_result_after_deadline():
+    from app.ui.notices_view import result_text
+    p = Poll(["a", "b", "c"], multi=True, deadline="2000-01-01 00:00", ballots={"김": [0, 1], "이": [1], "박": [2, 1]},
+             voters=["김", "이", "박"])
+    assert p.winners() == [1] and p.ranked()[0] == 1
+    assert result_text(p) == "결과: b"
+    tie = Poll(["a", "b"], deadline="2000-01-01 00:00", ballots={"김": [0], "이": [1]}, voters=["김", "이"])
+    assert result_text(tie) == "결과: a · b"
+    assert result_text(Poll(["a", "b"], deadline="2000-01-01 00:00")) == "결과: 투표 없음"
+    assert result_text(Poll(["a", "b"], deadline="2999-01-01 00:00")) == ""
+
+
+def _page(tmp_path, monkeypatch, store, *notices):
+    from PySide6.QtWidgets import QApplication
+    from app.core import settings
+    from app.ui.notices_view import NoticesPage
+
+    QApplication.instance() or QApplication([])
+    monkeypatch.setattr(settings, "load_settings", lambda: dict(store))
+    monkeypatch.setattr(settings, "save_settings", lambda d: (store.clear(), store.update(d)))
+
+    class Proj:
+        def __init__(self):
+            self.s = {}
+
+        def members(self):
+            return [{"name": "김", "email": "k@x.org"}, {"name": "이", "email": "l@x.org"}, {"name": "박"}]
+
+        def setting(self, k, d=None):
+            return self.s.get(k, d)
+
+        def set_setting(self, k, v, notify=True):
+            self.s[k] = v
+
+    b = board(tmp_path, *notices)
+    page = NoticesPage()
+    page.set_board(b, Proj())
+    return page, b
+
+
+def test_writing_survives_a_sync_and_is_kept_as_draft(tmp_path, monkeypatch):
+    store = {"requester_name": "김"}
+    page, b = _page(tmp_path, monkeypatch, store, Notice(id="n1", title="old"))
+    page.new_notice()
+    assert page.writing() and page.inspector_panel.wanted
+    page.title_edit.setText("회식")
+    page.body_edit.setPlainText("날짜를 골라 주세요")
+    page.set_board(b, page.project)  # what a 2-minute sync that brought changes does
+    page.show_notice("n1")
+    assert page.writing() and page.title_edit.text() == "회식"
+    page._save_draft()
+    assert store["notice_draft"]["title"] == "회식"
+    page.editing = None
+    page.stack.setCurrentIndex(0)  # closed (e.g. the app quit) …
+    page.title_edit.clear()
+    page.body_edit.clear()
+    page.new_notice()  # … and back: the draft returns
+    assert page.title_edit.text() == "회식" and "날짜" in page.body_edit.toPlainText()
+    assert not page.inspector_panel.wanted or page.writing()
+
+
+def test_compose_options_hide_until_on_and_save(tmp_path, monkeypatch):
+    store = {"requester_name": "김"}
+    page, b = _page(tmp_path, monkeypatch, store)
+    page.new_notice()
+    c = page.compose
+    assert "김 이름으로" in c.who.text()
+    assert not c.publish_row.isVisibleTo(c) and not c.chips_row.isVisibleTo(c)
+    c.when_seg.buttons["later"].click()
+    assert c.publish_row.isVisibleTo(c) and page.save_btn.text() == "예약 게시"
+    c.publish.setDateTime(c.publish.dateTime().addYears(50))
+    c.mail_on.setChecked(True)
+    assert c.chips_row.isVisibleTo(c)
+    assert not c.people.chips["박"].isEnabled()  # no e-mail address
+    c.all_btn.click()
+    assert c.people.selected() == ["김", "이"] and c.count.text() == "받는 사람 2명"
+    c.none_btn.click()
+    assert c.people.selected() == []
+    c.people.chips["이"].setChecked(True)
+    page.title_edit.setText("예약 공지")
+    page.save_notice()
+    n = b.notices[0]
+    assert n.author == "김" and n.mail_to == ["이"] and n.scheduled() and n.date == n.publish_at
+    assert not page.writing() and "notice_draft" not in store
+
+
+def test_closed_poll_shows_result(tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QLabel
+    store = {"requester_name": "김"}
+    poll = Poll(["a", "b"], deadline="2000-01-01 00:00", ballots={"김": [1], "이": [1]}, voters=["김", "이"])
+    page, b = _page(tmp_path, monkeypatch, store, Notice(id="n1", title="t", poll=poll))
+    assert page.v_title.text() == "투표 결과"
+    texts = [w.text() for w in page.v_grid_box.findChildren(QLabel)]
+    assert "가장 많음" in texts and "2표 · 100%" in texts
+
+
+def test_no_name_banner(tmp_path, monkeypatch):
+    store = {}
+    page, b = _page(tmp_path, monkeypatch, store, Notice(id="n1", title="t", poll=Poll(["a", "b"])))
+    assert page.name_banner.isVisibleTo(page)
 
 
 # ---- a Google Sheet in the web app's order (2026-12-15: votes landed on other notices' rows) ----

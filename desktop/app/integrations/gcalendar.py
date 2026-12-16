@@ -1,6 +1,7 @@
 """Google Calendar for the 일정 tab: read, add, edit and delete events of one calendar.
 
-Each event can carry who it is for (one member's email, or 'all') and a mail alert
+Each event can carry who it is for (members' emails or 'name:<name>', comma separated, or
+'all') and a mail alert
 N minutes before it starts. These are stored in the event's private extended
 properties, so they travel with the event and every copy of the app sees them.
 """
@@ -28,7 +29,7 @@ class Event:
     all_day: bool = False
     location: str = ""
     description: str = ""
-    assignee: str = ""        # member email, "all", or ""
+    assignee: str = ""        # "a@x, name:김하람" (one or more members), "all", or ""
     assignee_name: str = ""
     notify_min: int = 0       # 0 = no alert (default)
     notified: str = ""        # start time the alert was already sent for
@@ -39,6 +40,7 @@ class Event:
     color: str = ""
     repeat: str = ""          # new events only: a REPEAT_CHOICES key ("" = never)
     recurring_id: str = ""    # set on one occurrence of a repeating event (edits change that one)
+    dots: list = field(default_factory=list, compare=False, repr=False)  # view only: people colors
 
     @property
     def start_dt(self) -> datetime:
@@ -166,24 +168,90 @@ def _local_tz_name() -> str:
     return os.environ.get("TZ", "")
 
 
+# ---- 전체 미팅: the lab's own Google calendar, made by the app ----------------------------
+LAB_NAME = "연구실 전체 미팅"   # its name in Google Calendar
+LAB_LABEL = "전체 미팅"         # its name in the app (연구실 앱 group)
+LAB_COLOR = "#0a84ff"
+
+
+def lab_calendar(setting: dict | None) -> dict | None:
+    """The 전체 미팅 calendar ({'id', 'name', 'color', 'writable', 'lab': True}), or None."""
+    lab = (setting or {}).get("lab") or {}
+    if not lab.get("id"):
+        return None
+    return {"id": lab["id"], "name": LAB_LABEL, "color": lab.get("color") or LAB_COLOR, "writable": True,
+            "lab": True}
+
+
 def selected_calendars(setting: dict | None) -> list[dict]:
-    """Calendars chosen in the app: [{'id', 'name', 'color', 'writable'}]. Accepts the older
-    single-calendar form {'id': ..., 'name': ...}."""
+    """Calendars the app reads: the chosen Google calendars, then 전체 미팅 when it exists.
+    [{'id', 'name', 'color', 'writable'(, 'lab')}]. Accepts the older single-calendar form."""
     setting = setting or {}
+    lab = lab_calendar(setting)
     if setting.get("calendars"):
-        return [c for c in setting["calendars"] if c.get("id")]
-    if setting.get("id"):
-        return [{"id": setting["id"], "name": setting.get("name", ""), "color": "#3949ab", "writable": True}]
-    return []
+        out = [c for c in setting["calendars"] if c.get("id")]
+    elif setting.get("id"):
+        out = [{"id": setting["id"], "name": setting.get("name", ""), "color": "#3949ab", "writable": True}]
+    else:
+        out = []
+    if lab is not None:
+        out = [c for c in out if c["id"] != lab["id"]] + [lab]
+    return out
 
 
 def default_calendar(setting: dict | None) -> str:
+    """Where a new event goes: the chosen default when it can be written, else 전체 미팅,
+    else the first calendar that can be written ('' when there is none)."""
     cals = selected_calendars(setting)
-    d = (setting or {}).get("default")
-    if d and any(c["id"] == d for c in cals):
-        return d
     writable = [c for c in cals if c.get("writable", True)]
-    return (writable or cals or [{"id": ""}])[0]["id"]
+    d = (setting or {}).get("default")
+    if d and any(c["id"] == d for c in writable):
+        return d
+    lab = lab_calendar(setting)
+    if lab is not None:
+        return lab["id"]
+    return (writable or [{"id": ""}])[0]["id"]
+
+
+def create_lab_calendar(creds=None) -> dict:
+    """Make the 연구실 전체 미팅 calendar in the signed-in account: {'id', 'color'}."""
+    svc = _service(creds)
+    body = {"summary": LAB_NAME, "description": "Asset Manager가 만든 연구실 공용 일정 캘린더입니다. "
+            "담당자가 있는 일정은 앱에서 각 구성원의 달력으로 보입니다."}
+    tz = _local_tz_name()
+    if tz:
+        body["timeZone"] = tz
+    cal = _call(svc.calendars().insert(body=body))
+    try:  # its color in the signed-in account's list
+        _call(svc.calendarList().patch(calendarId=cal["id"], colorRgbFormat=True,
+                                       body={"backgroundColor": LAB_COLOR, "foregroundColor": "#ffffff"}))
+    except CalendarError:
+        pass
+    return {"id": cal["id"], "color": LAB_COLOR}
+
+
+def share_calendar(calendar_id: str, emails: list[str], creds=None) -> list[str]:
+    """Let each address see and change events (writer). No invitation mail is sent.
+    Returns error texts per address (already shared is fine)."""
+    svc = _service(creds)
+    have = set()
+    try:
+        for r in _call(svc.acl().list(calendarId=calendar_id)).get("items", []):
+            have.add(((r.get("scope") or {}).get("value") or "").lower())
+    except CalendarError:
+        pass
+    errors = []
+    for e in emails:
+        e = (e or "").strip()
+        if not e or "@" not in e or e.lower() in have:
+            continue
+        try:
+            _call(svc.acl().insert(calendarId=calendar_id, sendNotifications=False,
+                                   body={"role": "writer", "scope": {"type": "user", "value": e}}))
+            have.add(e.lower())
+        except CalendarError as exc:
+            errors.append(f"{e}: {exc}")
+    return errors
 
 
 def list_all(calendars: list[dict], start: datetime, end: datetime, creds=None) -> tuple[list[Event], list[str]]:

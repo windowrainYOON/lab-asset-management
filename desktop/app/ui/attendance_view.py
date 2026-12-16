@@ -9,7 +9,7 @@ to the sheet's 설정 tab.
 from __future__ import annotations
 
 import dataclasses
-from datetime import date, time, timedelta
+from datetime import date, datetime, time, timedelta
 
 from PySide6.QtCore import QRectF, Qt, QThread, QTime, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPen
@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
 from ..core import attendance as att
 from .inset import InsetGroup, inset_title
 from .theme import icons, tokens
-from .widgets import InspectorPanel, Segmented, glass_capsule
+from .widgets import EmptyState, InspectorPanel, PageHeader, Segmented, StatTile, fit_select, glass_capsule
 
 ROW_H = 34
 FOLD_H = 24
@@ -39,23 +39,52 @@ def _hm(t: time | None) -> str:
     return t.strftime("%H:%M") if t else "—"
 
 
+FIXED_CARD_H = 420  # 매니저 보기의 오늘 현황 · 출·퇴근 시각
+
+
+def _scroll_box() -> tuple[QScrollArea, QVBoxLayout]:
+    """A frameless vertical scroll area inside a card; returns it and its content layout."""
+    area = QScrollArea()
+    area.setWidgetResizable(True)
+    area.setFrameShape(QFrame.NoFrame)
+    area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+    inner = QWidget()
+    inner.setObjectName("pageBody")
+    lay = QVBoxLayout(inner)
+    lay.setContentsMargins(0, 0, 0, 0)
+    area.setWidget(inner)
+    return area, lay
+
+
+def _clear_layout(lay) -> None:
+    while lay.count():
+        it = lay.takeAt(0)
+        w, sub = it.widget(), it.layout()
+        if w is not None:
+            w.setParent(None)
+            w.deleteLater()
+        elif sub is not None:
+            _clear_layout(sub)
+
+
 def _day_label(d: date) -> str:
     return f"{d.month}월 {d.day}일 ({att.WEEKDAYS[d.weekday()]})"
 
 
 class _CalWorker(QThread):
-    done = Signal(str, object, object, object)  # month key, holidays, excluded, errors
+    done = Signal(str, object, object, object, object)  # month key, holidays, excluded, leaves, errors
 
-    def __init__(self, key: str, setting, start: date, end: date, parent=None):
+    def __init__(self, key: str, setting, start: date, end: date, members=None, parent=None):
         super().__init__(parent)
-        self.key, self.setting, self.start, self.end = key, setting, start, end
+        self.key, self.setting, self.first, self.last = key, setting, start, end  # not .start: that would hide QThread.start()
+        self.members = list(members or [])
 
     def run(self):
         try:
-            h, e, errs = att.load_calendar_days(self.setting, self.start, self.end)
+            h, e, lv, errs = att.load_calendar_info(self.setting, self.first, self.last, self.members)
         except Exception as exc:  # noqa: BLE001  shown as a note; the table still works
-            h, e, errs = {}, {}, [str(exc)]
-        self.done.emit(self.key, h, e, errs)
+            h, e, lv, errs = {}, {}, {}, [str(exc)]
+        self.done.emit(self.key, h, e, lv, errs)
 
 
 class CellDelegate(QStyledItemDelegate):
@@ -100,8 +129,20 @@ class CellDelegate(QStyledItemDelegate):
         v = index.data(VALUE_ROLE)
         settings = self.page.settings()
         selected = (self.page.sel_person == self.page.col_person(index.column()) and self.page.sel_day == d)
-        if isinstance(v, time):
-            st = index.data(STATUS_ROLE) or ""
+        st = index.data(STATUS_ROLE) or ""
+        if st in ("leave", "halfday"):
+            # 휴가 from the calendar: a purple pill (연차 = 휴가, 오전 반차 = 출근, never late)
+            word = "휴가" if st == "leave" else "오전 반차"
+            text = f"{v.strftime('%H:%M')} · {word}" if isinstance(v, time) and st == "halfday" else word
+            p.setFont(f)
+            w = p.fontMetrics().horizontalAdvance(text) + 14
+            pill = QRectF(r.center().x() - w / 2, r.center().y() - 10, w, 20)
+            p.setPen(Qt.NoPen)
+            p.setBrush(tokens.tint("purple", 0.16))
+            p.drawRoundedRect(pill, 6, 6)
+            p.setPen(tokens.text("purple", "region-box"))
+            p.drawText(pill, Qt.AlignCenter, text)
+        elif isinstance(v, time):
             late, excused = st == "late", st == "excused"
             out = index.data(OUT_ROLE)
             text = v.strftime("%H:%M")
@@ -153,27 +194,18 @@ class CellDelegate(QStyledItemDelegate):
         p.restore()
 
 
-class Tile(QFrame):
-    def __init__(self, title: str):
-        super().__init__()
-        self.setObjectName("insetGroup")
-        lay = QVBoxLayout(self)
-        pad = tokens.space("row-pad")
-        lay.setContentsMargins(pad, tokens.space("space-2"), pad, tokens.space("space-2"))
-        lay.setSpacing(2)
-        self.title = QLabel(title)
-        self.title.setObjectName("muted")
-        self.value = QLabel("—")
-        self.value.setObjectName("cardValue")  # type size from the theme
-        self.value.setFont(tokens.tabular(self.value.font()))
-        lay.addWidget(self.title)
-        lay.addWidget(self.value)
+class Tile(StatTile):
+    """출퇴근 tiles are the same StatTile as the dashboard's (Card 수치); warn = orange value."""
 
-    def set(self, title: str, value: str, warn: bool = False) -> None:
-        self.title.setText(title)
-        self.value.setText(value)
-        c = tokens.text("orange", "region-box") if warn else tokens.text("label", "region-box")
-        self.value.setStyleSheet(f"color: {tokens.css(c)};")
+    def __init__(self, title: str):
+        super().__init__(title)
+
+    def set(self, title: str, value: str, warn: bool = False) -> None:  # noqa: A003
+        self.label.setText(title)
+        StatTile.set(self, value)
+        self.value.setProperty("warn", warn)
+        self.value.style().unpolish(self.value)
+        self.value.style().polish(self.value)
 
 
 class AttendanceInspector(QScrollArea):
@@ -238,8 +270,10 @@ class AttendanceInspector(QScrollArea):
             self.day_group.setVisible(False)
             self._set_late([])
             return
-        st = att.person_stats(m, person, s, page.holidays, page.excluded, date.today())
-        self.sub.setText(f"{m.year}년 {m.month}월 · 근무일 {st.workdays}일")
+        st = att.person_stats(m, person, s, page.holidays, page.excluded, date.today(), page.leaves)
+        self.sub.setText(f"{m.year}년 {m.month}월 · 근무일 {st.workdays}일"
+                         + (f" · 휴가 {st.leave}일" if st.leave else "")
+                         + (f" · 오전 반차 {st.halfday}일" if st.halfday else ""))
         self.t_present.set("출근", f"{st.present} / {st.workdays}일")
         self.t_late.set("지각", f"{st.late}회", warn=st.late > 0)
         self.t_avg.set("평균 출근", _hm(st.avg_in))
@@ -251,11 +285,16 @@ class AttendanceInspector(QScrollArea):
             self.day_title.setText(_day_label(day))
             info = att.day_info(day, s, page.holidays, page.excluded)
             v = m.get(day, person)
+            leave = page.leaves.get((day, person), "")
             if not info.workday:
                 self.day_in.setText(f"{info.reason} · 계산 제외")
                 self.day_in.setStyleSheet("")
+            elif leave in ("full", "am"):
+                self.day_in.setText("휴가 (연차) · 계산 제외" if leave == "full" else
+                                    (f"{_hm(v)} · 오전 반차" if isinstance(v, time) else "오전 반차 · 출근으로 셈"))
+                self.day_in.setStyleSheet(f"color: {tokens.css(tokens.text('purple', 'region-box'))};")
             elif isinstance(v, time):
-                st_day = att.day_status(m, day, person, s)
+                st_day = att.day_status(m, day, person, s, page.leaves)
                 late = st_day == "late"
                 text = (f"{_hm(v)} · 지각 {s.late_by(v)}분" if late else
                         f"{_hm(v)} · 감안 (전날 늦은 퇴근)" if st_day == "excused" else f"{_hm(v)} · 정시")
@@ -321,16 +360,18 @@ class AttendanceSettingsDialog(QDialog):
         days = QWidget()
         dl = QHBoxLayout(days)
         dl.setContentsMargins(0, 0, 0, 0)
-        dl.setSpacing(4)
+        dl.setSpacing(tokens.space("space-2"))
         self.day_btns = []
         for i, ch in enumerate(att.WEEKDAYS):
             b = QPushButton(ch)
-            b.setObjectName("segment")
+            b.setObjectName("dayToggle")
             b.setCheckable(True)
             b.setChecked(i in s.workdays)
-            b.setFixedWidth(30)
+            b.setFixedSize(tokens.space("control-md"), tokens.space("control-md"))
+            b.setToolTip(f"{ch}요일 근무")
             self.day_btns.append(b)
             dl.addWidget(b)
+        dl.addStretch(1)
         g.add_row("근무 요일", days)
         self.late_out = QTimeEdit(QTime(s.late_out.hour, s.late_out.minute))
         self.late_out.setDisplayFormat("HH:mm")
@@ -392,6 +433,7 @@ class AttendanceSettingsDialog(QDialog):
 
 class AttendancePage(QWidget):
     create_requested = Signal()  # no 출퇴근 기록 sheet yet: the window makes one
+    leave_requested = Signal()   # ‘휴가 넣기…’: a 휴가 event for me in 일정 (2026-12-10, persona paths)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -406,6 +448,7 @@ class AttendancePage(QWidget):
         self.sel_day: date | None = None
         self.holidays: dict = {}
         self.excluded: dict = {}
+        self.leaves: dict = {}   # (day, person) -> 'full' | 'am' | 'pm', from 휴가 events
         self._cal_cache: dict[str, tuple[dict, dict]] = {}
         self._cal_note = ""
         self._workers: list[_CalWorker] = []
@@ -413,27 +456,22 @@ class AttendancePage(QWidget):
 
         root = QVBoxLayout(self)
         m = tokens.space("margin")
-        root.setContentsMargins(m, tokens.space("space-2"), m, m)
+        root.setContentsMargins(m, m, m, m)  # the canvas top: PageHeader at the window margin
         root.setSpacing(tokens.space("space-2"))
-        head = QHBoxLayout()
-        title = QLabel("출퇴근 기록")
-        title.setObjectName("pageTitle")
-        head.addWidget(title)
-        head.addStretch(1)
-        lock = QLabel("열람 전용")
-        lock.setObjectName("muted")
-        lock.setToolTip("기록은 출퇴근 웹앱에서만 남기고 고칠 수 있습니다")
-        head.addWidget(lock)
+        self.header = PageHeader("출퇴근 기록")
+        self.header.title.setToolTip("열람 전용: 기록은 출퇴근 웹앱에서만 남기고 고칠 수 있습니다")
+        head = self.header.actions
         self.open_btn = icons.set_icon(QPushButton(), "square.and.arrow.up", "Google 시트에서 열기")
         self.open_btn.clicked.connect(self._open_sheet)
         self.settings_btn = icons.set_icon(QPushButton(), "gearshape", "출퇴근 설정")
         self.settings_btn.clicked.connect(self.edit_settings)
+        self.leave_btn = QPushButton("휴가 넣기…")
+        self.leave_btn.setToolTip("일정에 내 휴가(연차 · 반차)를 넣습니다. 출퇴근 계산에 바로 반영돼요.")
+        self.leave_btn.clicked.connect(self.leave_requested.emit)
+        head.addWidget(self.leave_btn)
         head.addWidget(glass_capsule(self.open_btn, self.settings_btn))
-        root.addLayout(head)
-        self.sub = QLabel()
-        self.sub.setObjectName("muted")
-        self.sub.setWordWrap(True)
-        root.addWidget(self.sub)
+        root.addWidget(self.header)
+        self.sub = self.header  # the meta line (열람 전용 · sheet · rule)
 
         ctrl = QHBoxLayout()
         prev = icons.set_icon(QPushButton(), "chevron.left", "이전 달")
@@ -451,17 +489,31 @@ class AttendancePage(QWidget):
         self.seg.changed.connect(self._set_late_only)
         ctrl.addWidget(self.seg)
         self.people = QComboBox()
+        self.people.setVisible(False)  # no empty Select: shown once there are people to pick
+        fit_select(self.people)
         self.people.currentIndexChanged.connect(self._people_changed)
         ctrl.addWidget(self.people)
         ctrl.addStretch(1)
         root.addLayout(ctrl)
 
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        root.addWidget(scroll, 1)
+        body = QWidget()
+        body.setObjectName("pageBody")
+        scroll.setWidget(body)
+        page = QVBoxLayout(body)
+        page.setContentsMargins(0, 0, 0, 0)
+        page.setSpacing(tokens.space("space-2"))
         tiles = QHBoxLayout()
         tiles.setSpacing(tokens.space("space-2"))
         self.tiles = [Tile(""), Tile(""), Tile(""), Tile("")]
         for t in self.tiles:
             tiles.addWidget(t, 1)
-        root.addLayout(tiles)
+        page.addLayout(tiles)
+        self._build_stats(page)
 
         card = QFrame()
         card.setObjectName("card")
@@ -471,6 +523,7 @@ class AttendancePage(QWidget):
         self.table.setSelectionMode(QAbstractItemView.NoSelection)
         self.table.setShowGrid(False)
         self.table.setFocusPolicy(Qt.NoFocus)
+        self.table.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)  # the page scrolls, not the table
         self.table.verticalHeader().setVisible(False)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.table.horizontalHeader().setHighlightSections(False)
@@ -478,24 +531,21 @@ class AttendancePage(QWidget):
         self.table.setItemDelegate(CellDelegate(self))
         self.table.cellClicked.connect(self._cell_clicked)
         cl.addWidget(self.table, 1)
-        self.empty = QWidget()
-        el = QVBoxLayout(self.empty)
-        self.empty_text = QLabel()
-        self.empty_text.setObjectName("muted")
-        self.empty_text.setWordWrap(True)
-        el.addWidget(self.empty_text)
-        self.create_btn = QPushButton("출퇴근 기록 시트 만들기")
+        self.empty = EmptyState("alarm", "출퇴근 기록 시트가 없습니다", "", "시트 만들기")
+        self.empty_text = self.empty.text
+        self.create_btn = self.empty.button
         self.create_btn.setObjectName("primary")
         self.create_btn.clicked.connect(self.create_requested.emit)
-        el.addWidget(self.create_btn, 0, Qt.AlignLeft)
-        el.addStretch(1)
-        cl.addWidget(self.empty)
-        self.legend = QLabel("주황 = 지각 · 파랑 = 지각 감안(전날 늦은 퇴근) · 회색 – 시각 = 퇴근 (보라 = 늦은 퇴근) · — = 기록 없음 · 휴가·출장 = 시트에 적힌 글자 · 접힌 줄 = 주말·공휴일·제외 일정")
-        self.legend.setObjectName("muted")
+        cl.addWidget(self.empty, 1)
+        self.legend = QLabel("주황 = 지각 · 파랑 = 지각 감안(전날 늦은 퇴근) · 회색 – 시각 = 퇴근 (보라 = 늦은 퇴근) · — = 기록 없음 · 보라 알약 휴가·오전 반차 = 일정의 휴가 (연차는 근무일에서 빠지고, 오전 반차는 출근으로 셈) · 회색 글자 = 시트에 적힌 글자 · 접힌 줄 = 주말·공휴일·제외 일정")
+        self.legend.setObjectName("sectionFooter")
         self.legend.setWordWrap(True)
         cl.addWidget(self.legend)
-        root.addWidget(card, 1)
+        page.addWidget(card)
+        page.addStretch(1)
 
+        # the page never opens the inspector box (2026-12-16): it took width from the canvas;
+        # the stats cards below the table already show the chosen member
         self.inspector_panel = InspectorPanel(wanted=False)
         il = QVBoxLayout(self.inspector_panel)
         il.setContentsMargins(0, 0, 0, 0)
@@ -514,6 +564,20 @@ class AttendancePage(QWidget):
     def set_store(self, store: att.AttendanceStore | None, project, location: str = "") -> None:
         self.store, self.project, self.location = store, project, location
         self.refresh(fetch=True)
+
+    # ---- who may see what: managers (and a shared Mac) see everyone, others only themselves ----
+    def own_only(self) -> str:
+        """The user's name when this Mac shows only their own record, else ''."""
+        from ..core import people
+        user = people.current_user()
+        members = self.project.members() if self.project is not None else []
+        if not user or user == people.SHARED_USER or people.member(members, user) is None:
+            return ""
+        return "" if people.is_manager(members, user) else user
+
+    def visible_people(self, m: att.Month) -> list[str]:
+        me = self.own_only()
+        return [p for p in m.people if p == me] if me else list(m.people)
 
     def col_person(self, col: int) -> str:
         return self._cols[col - 1] if 0 < col <= len(self._cols) else ""
@@ -549,7 +613,7 @@ class AttendancePage(QWidget):
     def _fetch_calendar(self, force: bool = False) -> None:
         key = self.month_key
         if key in self._cal_cache and not force:
-            self.holidays, self.excluded = self._cal_cache[key]
+            self._use_cache(key)
             return
         if any(w.key == key and w.isRunning() for w in self._workers):
             return
@@ -557,17 +621,22 @@ class AttendancePage(QWidget):
         start = date(y, mo, 1)
         end = (date(y + (mo == 12), mo % 12 + 1, 1)) - timedelta(days=1)
         setting = self.project.setting("calendar") if self.project is not None else None
-        w = _CalWorker(key, setting, start, end, self)
+        members = self.project.members() if self.project is not None else []
+        w = _CalWorker(key, setting, start, end, members, self)
         w.done.connect(self._calendar_loaded)
         w.finished.connect(lambda w=w: self._workers.remove(w) if w in self._workers else None)
         self._workers.append(w)
         w.start()
 
-    def _calendar_loaded(self, key: str, holidays, excluded, errors) -> None:
-        self._cal_cache[key] = (holidays, excluded)
+    def _use_cache(self, key: str) -> None:
+        h, e, *rest = self._cal_cache[key]
+        self.holidays, self.excluded, self.leaves = h, e, (rest[0] if rest else {})
+
+    def _calendar_loaded(self, key: str, holidays, excluded, leaves, errors) -> None:
+        self._cal_cache[key] = (holidays, excluded, leaves)
         self._cal_note = " · ".join(errors[:2]) if errors else ""
         if key == self.month_key:
-            self.holidays, self.excluded = holidays, excluded
+            self.holidays, self.excluded, self.leaves = holidays, excluded, leaves
             self.refresh()
 
     # ---- drawing -------------------------------------------------------------------------
@@ -575,7 +644,7 @@ class AttendancePage(QWidget):
         if fetch:
             self._fetch_calendar(force=True)
         elif self.month_key in self._cal_cache:
-            self.holidays, self.excluded = self._cal_cache[self.month_key]
+            self._use_cache(self.month_key)
         y, mo = self._year_month()
         self.month_label.setText(f"{y}년 {mo}월")
         s = self.settings()
@@ -585,22 +654,41 @@ class AttendancePage(QWidget):
         self.settings_btn.setEnabled(has_sheet)
         rule = f"출근 {s.start.strftime('%H:%M')} · 지각 허용 {s.grace}분 ({s.deadline.strftime('%H:%M')}까지 정시)"
         if not has_sheet:
-            self.sub.setText("Lab Management 폴더에 출퇴근 기록 시트가 아직 없습니다.")
+            self.sub.setText("열람 전용 · Lab Management 폴더에 시트가 아직 없습니다")
         elif m is None:
             self.sub.setText(f"Google 시트 · {self.month_key} 시트 없음 · {rule}")
         else:
-            self.sub.setText(f"Google 시트 · {self.month_key} 시트 · 구성원 {len(m.people)}명 · {rule}"
+            me = self.own_only()
+            who = f"{me} 님의 기록만 보입니다 (매니저는 전체)" if me else f"구성원 {len(m.people)}명"
+            self.sub.setText(f"Google 시트 · {self.month_key} 시트 · {who} · {rule}"
                              + (f" · 캘린더: {self._cal_note}" if self._cal_note else ""))
         self.create_btn.setVisible(not has_sheet and self.store is not None)
         if not has_sheet or m is None:
             self.table.setVisible(False)
             self.empty.setVisible(True)
             self.legend.setVisible(False)
+            self.empty.title.setText("출퇴근 기록 시트가 없습니다" if not has_sheet else
+                                     f"{self.month_key} 탭이 없습니다")
+            self.empty_text.setVisible(True)
             self.empty_text.setText(
-                "출퇴근 기록 시트가 없습니다. 아래 버튼으로 Lab Management 폴더에 만들 수 있습니다 "
+                "Lab Management 폴더에 만듭니다 "
                 "(이번 달·다음 달 시트와 설정 탭, 구성원 목록으로 열을 만듭니다)." if not has_sheet else
                 f"시트에 {self.month_key} 탭이 없습니다. 웹앱이 그 달 기록을 남기면 여기에 보입니다.")
             self._fill_tiles(None)
+            self._fill_stats(None)
+            self.inspector_panel.set_wanted(False)
+            return
+        me = self.own_only()
+        if me and me not in m.people:
+            self.table.setVisible(False)
+            self.empty.setVisible(True)
+            self.legend.setVisible(False)
+            self.empty.title.setText(f"‘{me}’ 열이 없습니다")
+            self.empty_text.setVisible(True)
+            self.empty_text.setText(f"{self.month_key} 시트에 ‘{me}’ 열이 없습니다. 시트의 이름이 구성원 이름과 "
+                                    "같은지 확인해 주세요. 매니저는 모든 구성원의 기록을 봅니다.")
+            self._fill_tiles(None)
+            self._fill_stats(None)
             self.inspector_panel.set_wanted(False)
             return
         self.table.setVisible(True)
@@ -609,18 +697,20 @@ class AttendancePage(QWidget):
         self._fill_people(m)
         self._fill_table(m)
         self._fill_tiles(m)
-        if not self.sel_person or self.sel_person not in m.people:
-            self.sel_person = m.people[0] if m.people else ""
+        vis = self.visible_people(m)
+        if not self.sel_person or self.sel_person not in vis:
+            self.sel_person = vis[0] if vis else ""
+        self._fill_stats(m)
         self.inspector.show_person(self.sel_person, m, self.sel_day)
-        self.inspector_panel.set_wanted(bool(self.sel_person))
 
     def _fill_people(self, m: att.Month) -> None:
         self._filling = True
         cur = self.person_filter
         self.people.clear()
         self.people.addItem("모든 구성원", "")
-        for p in m.people:
+        for p in self.visible_people(m):
             self.people.addItem(p, p)
+        self.people.setVisible(not self.own_only() and self.people.count() > 1)
         i = self.people.findData(cur)
         self.people.setCurrentIndex(max(0, i))
         if i < 0:
@@ -630,14 +720,14 @@ class AttendancePage(QWidget):
     def _fill_table(self, m: att.Month) -> None:
         s = self.settings()
         today = date.today()
-        cols = [p for p in m.people if not self.person_filter or p == self.person_filter]
+        cols = [p for p in self.visible_people(m) if not self.person_filter or p == self.person_filter]
         self._cols = cols
         dates = [d for d in m.dates() if d <= today] if self.month_key == att.month_key(today) else m.dates()
         rows = []
         for d in dates:
             info = att.day_info(d, s, self.holidays, self.excluded)
             if self.only_late:
-                if not info.workday or not any(att.day_status(m, d, p, s) == "late" for p in cols):
+                if not info.workday or not any(att.day_status(m, d, p, s, self.leaves) == "late" for p in cols):
                     continue
             rows.append((d, info))
         t = self.table
@@ -671,13 +761,18 @@ class AttendancePage(QWidget):
                 cell.setData(KIND_ROLE, "day")
                 cell.setData(DATE_ROLE, d)
                 cell.setData(VALUE_ROLE, v)
-                st = att.day_status(m, d, p, s)
+                st = att.day_status(m, d, p, s, self.leaves)
                 out = m.get_out(d, p)
                 leave = att.late_leave(m, d, p, s)
                 cell.setData(STATUS_ROLE, st)
                 cell.setData(OUT_ROLE, out)
                 cell.setData(LEAVE_ROLE, leave)
-                if isinstance(v, time):
+                if st == "leave":
+                    tip = f"{p} · {_day_label(d)} · 휴가 (연차) · 출근일 계산에서 빠집니다"
+                elif st == "halfday":
+                    tip = f"{p} · {_day_label(d)} · 오전 반차 · 출근으로 셉니다" + (
+                        f" ({v.strftime('%H:%M')} 기록)" if isinstance(v, time) else "")
+                elif isinstance(v, time):
                     tip = f"{p} · {_day_label(d)} · {v.strftime('%H:%M')} 출근"
                     tip += {"late": " · 지각", "excused": " · 지각 감안 (전날 늦은 퇴근)"}.get(st, "")
                     if out is not None:
@@ -698,6 +793,7 @@ class AttendancePage(QWidget):
                 if p == self.sel_person:
                     item.setForeground(tokens.text("accent", "region-box"))
         hdr.viewport().update()
+        t.setFixedHeight(hdr.sizeHint().height() + sum(t.rowHeight(r) for r in range(t.rowCount())) + 4)
 
     def _fill_tiles(self, m: att.Month | None) -> None:
         s = self.settings()
@@ -706,9 +802,27 @@ class AttendancePage(QWidget):
             for t, name in zip(self.tiles, ("오늘 출근", "오늘 지각", "아직 기록 없음", "이번 달 지각")):
                 t.set(name, "—")
             return
-        total_late = att.month_late_total(m, s, self.holidays, self.excluded, today)
+        me = self.own_only()
+        if me:  # my own month only
+            st = att.person_stats(m, me, s, self.holidays, self.excluded, today, self.leaves)
+            if self.month_key == att.month_key(today):
+                word = {"late": "지각", "ontime": "정시 출근", "excused": "출근 (지각 감안)", "leave": "휴가",
+                        "halfday": "오전 반차", "none": "아직 기록 없음", "text": "기록"}
+                v = m.get(today, me)
+                stt = att.day_status(m, today, me, s, self.leaves)
+                when = v.strftime("%H:%M") + " · " if isinstance(v, time) else ""
+                info = att.day_info(today, s, self.holidays, self.excluded)
+                self.tiles[0].set(f"오늘 · {_day_label(today)}", when + word.get(stt, "—") if info.workday
+                                  else info.reason, warn=stt == "late")
+            else:
+                self.tiles[0].set("근무일", f"{st.workdays}일")
+            self.tiles[1].set("이번 달 출근", f"{st.present} / {st.workdays}일")
+            self.tiles[2].set("휴가 · 오전 반차", f"{st.leave}일 · {st.halfday}일")
+            self.tiles[3].set("이번 달 지각", f"{st.late}회", warn=st.late > 0)
+            return
+        total_late = att.month_late_total(m, s, self.holidays, self.excluded, today, self.leaves)
         if self.month_key == att.month_key(today) and att.day_info(today, s, self.holidays, self.excluded).workday:
-            ds = att.day_summary(m, today, s)
+            ds = att.day_summary(m, today, s, self.leaves)
             self.tiles[0].set(f"오늘 출근 · {_day_label(today)}", f"{len(ds.present)} / {len(m.people)}명")
             self.tiles[1].set("오늘 지각", f"{len(ds.late)}명" + (f" · {', '.join(ds.late[:3])}" if ds.late else ""),
                               warn=bool(ds.late))
@@ -724,6 +838,251 @@ class AttendancePage(QWidget):
             self.tiles[2].set("정시 출근 비율", f"{round((present - total_late) / slots * 100)}%" if slots else "—")
         self.tiles[3].set("이번 달 지각 (전체)", f"{total_late}회", warn=total_late > 0)
 
+    # ---- 통계 카드 (2026-12-16): 오늘 현황 · 근무 시간 · 출·퇴근 시각 · 근무 시간 바둑판 ------------
+    def _build_stats(self, page: QVBoxLayout) -> None:
+        from .viz import HeatGrid, HeatScale
+        from .widgets import Card, ListView, TimeBands, WeekBars
+        self.stats = QWidget()
+        self.stats_grid = QGridLayout(self.stats)
+        self.stats_grid.setContentsMargins(0, 0, 0, 0)
+        self.stats_grid.setSpacing(tokens.space("region-box-gap"))
+        page.addWidget(self.stats)
+
+        self.c_today = Card("오늘 현황", fill=True)
+        self.today_box = QVBoxLayout()
+        self.today_box.setSpacing(tokens.space("space-3"))
+        self.today_scroll, inner = _scroll_box()
+        inner.addLayout(self.today_box)
+        inner.addStretch(1)
+        self.c_today.body.addWidget(self.today_scroll, 1)
+
+        self.c_hours = Card("근무 시간", fill=True)
+        nums = QHBoxLayout()
+        self.h_total, self.h_avg = QLabel(), QLabel()
+        for lab in (self.h_total, self.h_avg):
+            lab.setTextFormat(Qt.RichText)
+            nums.addWidget(lab, 1)
+        self.c_hours.body.addLayout(nums)
+        cap = QLabel("주별 근무 시간 · 최근 8주")
+        cap.setObjectName("muted")
+        self.c_hours.body.addWidget(cap)
+        self.week_bars = WeekBars(120)
+        self.c_hours.body.addWidget(self.week_bars, 1)  # grows with the row: 출·퇴근 시각 is taller
+        self.h_note = QLabel()
+        self.h_note.setObjectName("sectionFooter")
+        self.h_note.setWordWrap(True)
+        self.c_hours.body.addWidget(self.h_note)
+
+        self.c_times = Card("출·퇴근 시각", fill=True)
+        self.t_avg = QLabel()
+        self.t_avg.setObjectName("muted")
+        self.c_times.add_header_widget(self.t_avg)
+        row = QHBoxLayout()
+        row.setSpacing(tokens.space("space-4"))
+        self.people_list = ListView("row")  # names only (2026-12-16); width follows the longest name
+        self.people_list.itemClicked.connect(lambda it: self._pick_person(it.data(Qt.UserRole)))
+        row.addWidget(self.people_list, 0, Qt.AlignTop)
+        right = QVBoxLayout()
+        self.bands = TimeBands()
+        right.addWidget(self.bands)
+        legend = QLabel("파랑 = 정시 · 주황 = 지각 · 점선 = 근무 중 / 퇴근 기록 없음 · 회색 = 휴가 · ┆ = 지각 기준")
+        legend.setObjectName("sectionFooter")
+        legend.setWordWrap(True)
+        right.addWidget(legend)
+        right.addStretch(1)
+        row.addLayout(right, 1)
+        self.times_scroll, inner = _scroll_box()
+        inner.addLayout(row)
+        self.c_times.body.addWidget(self.times_scroll, 1)
+
+        self.c_heat = Card("근무 시간 바둑판")
+        self.c_heat.set_count("사람 × 날짜 · 칸의 숫자 = 근무 시간")
+        self.heat = HeatGrid()
+        self.heat.CELL_MIN, self.heat.CELL_H = 22, 24  # 31 days in one row
+        self.heat.activated.connect(lambda t: isinstance(t, str) and self._pick_person(t))
+        self.c_heat.body.addWidget(self.heat)
+        self.c_heat.body.addWidget(HeatScale("8시간 미만", "11시간 이상"), 0, Qt.AlignLeft)
+
+    def _pick_person(self, name: str) -> None:
+        if name:
+            self.sel_person = name
+            self.refresh()
+
+    def _place_stats(self, layout: list[tuple[QWidget, int, int, int]]) -> None:
+        g = self.stats_grid
+        for w in (self.c_today, self.c_hours, self.c_times, self.c_heat):
+            g.removeWidget(w)
+            w.setVisible(False)
+        for w, r, c, span in layout:
+            g.addWidget(w, r, c, 1, span)
+            w.setVisible(True)
+        # 매니저: 오늘 현황 and 출·퇴근 시각 keep one height and scroll inside (2026-12-16)
+        fixed = not self.own_only()
+        for card, box in ((self.c_today, self.today_scroll), (self.c_times, self.times_scroll)):
+            if fixed:
+                card.setFixedHeight(FIXED_CARD_H)
+                box.setMinimumHeight(0)
+            else:
+                card.setMinimumHeight(0)
+                card.setMaximumHeight(16777215)
+        for i in range(3):
+            g.setColumnStretch(i, 1)
+
+    def _fill_stats(self, m: att.Month | None) -> None:
+        if m is None:
+            self.stats.setVisible(False)
+            return
+        self.stats.setVisible(True)
+        today = date.today()
+        me = self.own_only()
+        current = self.month_key == att.month_key(today)
+        if me:
+            self._place_stats([(self.c_hours, 0, 0, 1), (self.c_times, 0, 1, 2)])
+        elif current and att.day_info(today, self.settings(), self.holidays, self.excluded).workday:
+            self._place_stats([(self.c_today, 0, 0, 1), (self.c_times, 0, 1, 2), (self.c_heat, 1, 0, 3)])
+        else:
+            self._place_stats([(self.c_times, 0, 0, 3), (self.c_heat, 1, 0, 3)])
+        who = me or self.sel_person or (self.visible_people(m)[0] if m.people else "")
+        self.people_list.setVisible(not me)
+        if me:
+            self._fill_hours(m, me, today)
+        else:
+            self._fill_today(m, today)
+            self._fill_people_list(m, today, who)
+            self._fill_heat(m, today)
+        self._fill_bands(m, who, today)
+        if me:  # a member's cards show everything: no inner scroll
+            for box in (self.today_scroll, self.times_scroll):
+                box.setMinimumHeight(box.widget().sizeHint().height())
+
+    def _fill_today(self, m: att.Month, today: date) -> None:
+        from .widgets import UnitDots
+        _clear_layout(self.today_box)
+        ds = att.day_summary(m, today, self.settings(), self.leaves)
+        late = set(ds.late)
+        groups = (("정시", "accent", [p for p in ds.present if p not in late]), ("지각", "orange", ds.late),
+                  ("미기록", None, ds.missing), ("휴가 · 출장", "fill-secondary", ds.away))
+        for label, tok, names in groups:
+            head = QHBoxLayout()
+            head.setSpacing(tokens.space("space-2"))
+            t = QLabel(f"<b>{len(names)}</b>명 · {label}")
+            t.setTextFormat(Qt.RichText)
+            head.addWidget(t)
+            head.addWidget(UnitDots([tok] * len(names), "lg"), 1)
+            self.today_box.addLayout(head)
+            times = []
+            for p in names:
+                v = m.get(today, p)
+                times.append(f"{p} {v.strftime('%H:%M')}" if isinstance(v, time) else p)
+            sub = QLabel(" · ".join(times) or "없음")
+            sub.setObjectName("muted")
+            sub.setWordWrap(True)
+            self.today_box.addWidget(sub)
+
+    def _fill_hours(self, m: att.Month, person: str, today: date) -> None:
+        hs = att.hour_stats(m, person, today)
+        y, mo = self._year_month()
+        prev_key = att.month_key(date(y, mo, 1) - timedelta(days=1))
+        pm = self.store.book.month(prev_key) if self.store else None
+        has_prev = pm is not None and person in pm.people
+        last_day = today.day if self.month_key == att.month_key(today) else None
+        before = att.hour_stats(pm, person, date(9999, 1, 1), last_day) if has_prev else None
+        prev_all = att.hour_stats(pm, person, date(9999, 1, 1)) if has_prev else None
+
+        def diff(now, then):
+            if now is None or not then:
+                return ""
+            d = now - then
+            return f"{'+' if d >= 0 else '−'}{att.hours_text(abs(d))}"
+        sec = tokens.css(tokens.color("label-secondary"))
+        self.h_total.setText(f"<span style='color:{sec}'>이번 달 총</span><br><b style='font-size:20px'>"
+                             f"{att.hours_text(hs.total) if hs.days else '—'}</b><br><span style='color:{sec}'>"
+                             f"지난달 같은 기간 {diff(hs.total if hs.days else None, before.total if before else None) or '—'}</span>")
+        self.h_avg.setText(f"<span style='color:{sec}'>하루 평균</span><br><b style='font-size:20px'>"
+                           f"{att.hours_text(hs.avg)}</b><br><span style='color:{sec}'>"
+                           f"지난달 {diff(hs.avg, prev_all.avg if prev_all else None) or '—'}</span>")
+        last = min(today, date(y, mo, 1) + timedelta(days=len(m.dates()) - 1))
+        wk = att.week_totals(self.store.book, person, last) if self.store else []
+        running = last == today
+        self.week_bars.set_bars([(f"{d.month}/{d.day}", mins, running and i == len(wk) - 1)
+                                 for i, (d, mins) in enumerate(wk)])
+        self.h_note.setText("근무 시간 = 퇴근 − 출근 (점심 포함)" + (
+            f" · 퇴근 기록이 없는 {hs.no_out}일은 빼고 계산" if hs.no_out else ""))
+
+    def _fill_people_list(self, m: att.Month, today: date, who: str) -> None:
+        from PySide6.QtGui import QFont, QFontMetrics
+        lst = self.people_list
+        lst.clear()
+        names = self.visible_people(m)
+        for p in names:
+            it = lst.add_row(p, data=p)
+            if p == who:
+                lst.setCurrentItem(it)
+        lst.fit_height()
+        f = QFont(lst.font())  # the chosen row is drawn 600: measure that
+        f.setPixelSize(tokens.type_style("mac-body")["size"])
+        f.setWeight(QFont.Weight(600))
+        text = max((QFontMetrics(f).horizontalAdvance(p) for p in names), default=0)
+        lst.setFixedWidth(text + 2 * (tokens.space("row-pad") + tokens.space("space-1")) + 4)
+
+    def _fill_bands(self, m: att.Month, person: str, today: date) -> None:
+        s = self.settings()
+        hs = att.hour_stats(m, person, today)
+        self.c_times.set_title(f"출·퇴근 시각 · {person}" if person else "출·퇴근 시각")
+        self.t_avg.setText(f"평균 출근 {att.clock_text(hs.avg_in)} · 평균 퇴근 {att.clock_text(hs.avg_out)}")
+        now = datetime.now()
+        rows = []
+        for d in m.dates():
+            if d > today:
+                break
+            info = att.day_info(d, s, self.holidays, self.excluded)
+            v = m.get(d, person)
+            st = att.day_status(m, d, person, s, self.leaves)
+            label = f"{d.month}/{d.day} {att.WEEKDAYS[d.weekday()]}"
+            if st == "leave" or (st == "text" and info.workday):
+                rows.append((label, None, None, "away", "휴가" if st == "leave" else str(v)))
+            elif isinstance(v, time):
+                start = v.hour * 60 + v.minute
+                w = att.work_minutes(m, d, person)
+                kind = "late" if st == "late" else "ontime"
+                if w is not None:
+                    out = m.get_out(d, person)
+                    rows.append((label, start, start + w, kind,
+                                 f"{v.strftime('%H:%M')}–{out.strftime('%H:%M')} · {att.hours_text(w)}"))
+                elif d == today:
+                    rows.append((label, start, max(start + 1, now.hour * 60 + now.minute), "open",
+                                 f"{v.strftime('%H:%M')} · 근무 중"))
+                else:
+                    rows.append((label, start, None, "open", f"{v.strftime('%H:%M')} · 퇴근 기록 없음"))
+            elif info.workday:
+                rows.append((label, None, None, "none", "기록 없음"))
+        self.bands.set_rows(rows, s.deadline.hour * 60 + s.deadline.minute)
+
+    def _fill_heat(self, m: att.Month, today: date) -> None:
+        from .viz import HCell, HRow
+        s = self.settings()
+        dates = m.dates()
+        cols = [(str(d.day), None) for d in dates]
+        rows = []
+        for p in self.visible_people(m):
+            cells, total = [], 0
+            for d in dates:
+                st = att.day_status(m, d, p, s, self.leaves) if d <= today else "none"
+                w = att.work_minutes(m, d, p) if d <= today else None
+                tip = f"{p} · {_day_label(d)}"
+                if st in ("leave", "text"):
+                    word = "휴가" if st == "leave" else str(m.get(d, p))
+                    cells.append(HCell(word[:1], muted=True, tip=f"{tip} · {word}"))
+                elif w is not None:
+                    total += w
+                    cells.append(HCell(str(round(w / 60)), att.hours_level(w), tip=f"{tip} · {att.hours_text(w)}"))
+                elif isinstance(m.get(d, p), time):
+                    cells.append(HCell("?", muted=True, tip=tip + (" · 근무 중" if d == today else " · 퇴근 기록 없음")))
+                else:
+                    cells.append(HCell())
+            rows.append(HRow(p, cells, f"{total // 60}시간", target=p, tip=f"{p} 고르기"))
+        self.heat.set_data(cols, rows, row_w=64, total_w=56)
+
     # ---- picking -------------------------------------------------------------------------
     def _cell_clicked(self, row: int, col: int) -> None:
         it = self.table.item(row, col) or self.table.item(row, 0)
@@ -732,15 +1091,15 @@ class AttendancePage(QWidget):
             self.sel_person = self.col_person(col)
         self.sel_day = d
         self.inspector.show_person(self.sel_person, self.month(), self.sel_day)
-        self.inspector_panel.set_wanted(bool(self.sel_person))
         self._fill_table(self.month())
+        self._fill_stats(self.month())
 
     def _header_clicked(self, col: int) -> None:
         if col > 0:
             self.sel_person = self.col_person(col)
             self.inspector.show_person(self.sel_person, self.month(), self.sel_day)
-            self.inspector_panel.set_wanted(True)
             self._fill_table(self.month())
+            self._fill_stats(self.month())
 
     # ---- actions -------------------------------------------------------------------------
     def _open_sheet(self) -> None:

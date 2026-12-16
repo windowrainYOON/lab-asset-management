@@ -33,14 +33,10 @@ class CategoryPage(QWidget):
 
         root = QVBoxLayout(self)
         root.setContentsMargins(*[tokens.space("margin")] * 4)  # window margin 20
-        head = QHBoxLayout()
-        self.title = QLabel()
-        self.title.setObjectName("pageTitle")
-        self.count_label = QLabel()
-        self.count_label.setObjectName("muted")
-        head.addWidget(self.title)
-        head.addWidget(self.count_label)
-        head.addStretch(1)
+        from .widgets import PageHeader
+        self.header = PageHeader()
+        self.title = self.header.title
+        head = self.header.actions  # tools at the title row's end
         # icon-only buttons grouped in one glass capsule (like the header's), names in tooltips
         tools = []
         for symbol, text, slot in (("square.and.arrow.down", "가져오기…", self.import_file),
@@ -51,8 +47,7 @@ class CategoryPage(QWidget):
             b.clicked.connect(slot)
             tools.append(b)
         head.addWidget(glass_capsule(*tools))
-        root.addLayout(head)
-        head.setSpacing(tokens.space("space-2"))
+        root.addWidget(self.header)
 
         # the text filter is the header's search field (with 이 카테고리에서 찾기 on), and the
         # sheet / state Selects sit next to it in the header while this list is shown
@@ -62,6 +57,7 @@ class CategoryPage(QWidget):
         self.state_combo = QComboBox()
         for c in (self.group_combo, self.state_combo):  # Select: the value sits against its cap
             fit_select(c)
+            self.header.add_filter(c)  # second row of the page header
         self._state_kind = None
         self.state_combo.currentIndexChanged.connect(
             lambda: self.proxy.set_filters(state=self.state_combo.currentData()))
@@ -156,7 +152,7 @@ class CategoryPage(QWidget):
         o = self.project.owner(cat.id)
         owner = f" · 담당 {o.get('name') or o.get('email')}" if o else " · 담당자 없음"
         src = "Google 시트 · " if self.project.get_meta(f"source:{cat.id}") == "gsheet" else ""
-        self.count_label.setText(f"{src}{SCOPE_LABELS[cat.scope]} · {CATEGORY_KINDS[cat.kind]} · {n}개{rule}{owner}")
+        self.header.set_meta(f"{src}{SCOPE_LABELS[cat.scope]} · {CATEGORY_KINDS[cat.kind]} · {n}개{rule}{owner}")
         self._fill_state_filter(cat.kind)
 
     def _fill_state_filter(self, kind: str) -> None:

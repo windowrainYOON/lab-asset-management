@@ -1,7 +1,7 @@
 """Work (업무) tab: projects with people in charge (components: PageLayout, DragDrop, Table,
 SettingsPane, Button, Select, ContextMenu; Desktop profile, tahoe style).
 
-    업무                                                        [+ 새 프로젝트 ▾]
+    업무                                                        [+ 새 업무 ▾]
     ┌ projects ┐  청소 당번 · 당번제 · 매주                        [⚙]
     │ 청소 당번 │  담당자 순번   ⠿ 1 A   ⠿ 2 B   ⠿ 3 C   [+]      <- drag to reorder
     │ 논문      │  당번 배정     기준일 [11/2]  첫 담당자 B ◇  주기 매주 ◇  개수 [12]
@@ -134,11 +134,11 @@ class WorkController(QObject):
     def targets(self) -> list[tuple[W.WorkProject, list[str]]]:
         return W.request_targets(self.projects(), self.tasks()) if self.board else []
 
-    def send_request(self, sender: str, work_id: str, memo: str) -> W.WorkRequest | None:
+    def send_request(self, sender: str, work_id: str, memo: str, to: list[str] | None = None) -> W.WorkRequest | None:
         if self.board is None:
             return None
         try:
-            req = self.board.send_request(sender, work_id, memo)
+            req = self.board.send_request(sender, work_id, memo, to=to)
         except ValueError as exc:
             QMessageBox.information(self.parent_widget, "업무 요청", str(exc))
             return None
@@ -171,6 +171,10 @@ class WorkController(QObject):
     def delete_project(self, pid: str) -> None:
         self._run(lambda ps, ts: ([x for x in ps if x.id != pid], [t for t in ts if t.project_id != pid]))
 
+    def set_onboarding(self, pid: str, steps: list | None = None, visible: bool | None = None) -> None:
+        """공용 업무 온보딩: replace a 업무's steps and/or its 웹앱에 보이기 (None = keep)."""
+        self._run(lambda ps, ts: (W.set_onboarding(ps, pid, steps, visible), ts))
+
     def set_members(self, pid: str, members: list[str]) -> None:
         def change(ps, ts):
             return [dc_replace(x, members=list(members)) if x.id == pid else x for x in ps], ts
@@ -185,6 +189,86 @@ class WorkController(QObject):
             p = next(x for x in ps if x.id == pid)
             return ps, W.fill_rotation(p, ts, first, start, W.half_end(*until))
         self._run(change)
+
+    def apply_project(self, q: W.WorkProject) -> None:
+        """The 방식 or the 순번 of a 당번 changed (inspector): the turn on now stays, the rest
+        is laid out again in the new order."""
+        def change(ps, ts):
+            q2, ts2 = W.relay_after_current(q, ts)
+            return [q2 if x.id == q.id else x for x in ps], ts2
+        self._run(change)
+
+    def restart(self, pid: str, start: date) -> None:
+        """방식 카드 '시작': lay the 당번 out again from that day, 순번 1 first."""
+        def change(ps, ts):
+            p = next((x for x in ps if x.id == pid), None)
+            if p is None:
+                return ps, ts
+            q, ts2 = W.restart_from(p, ts, start)
+            return [q if x.id == pid else x for x in ps], ts2
+        self._run(change)
+
+    def check(self, tid: str, person: str, on: bool = True) -> None:
+        t = self.task(tid)
+        p = self.project(t.project_id) if t else None
+        if p is None:
+            return
+        if on and not self.guide_done(p, t):
+            # 2026-12-10: a 업무 with onboarding is done only after all its boxes were filled
+            # (by anyone) since this turn began; every way of completing comes through here
+            QMessageBox.information(self.parent_widget, "온보딩",
+                                    f"‘{p.name}’ 온보딩을 다 체크하면 완료돼요. 온보딩을 열어 드릴게요.")
+            self.open_checks(p.id, after=lambda: self.guide_done(p, t) and self.check(tid, person, True))
+            return
+        self._run(lambda ps, ts: (ps, W.check(next(x for x in ps if x.id == p.id), ts, tid, person, on)))
+
+    # -- 온보딩 함께 체크 (2026-12-10) --
+    def guide_done(self, p: W.WorkProject, t: W.WorkTask | None) -> bool:
+        if self.board is None or not p.guide:
+            return True
+        span = W.turn_span(p, t) if t is not None else None
+        since = span[0].isoformat() if span else (t.date if t is not None else "")
+        return W.guide_done_since(p.guide, self.board.guide_checks, p.id, since)
+
+    def guide_state(self, pid: str) -> W.GuideState | None:
+        return self.board.guide_state(pid) if self.board is not None else None
+
+    def check_guide(self, pid: str, step: int, box: int, who: str, on: bool = True) -> bool:
+        """One box of the shared checklist; True when it filled the round."""
+        if self.board is None:
+            return False
+        try:
+            full = self.board.check_guide(pid, step, box, who, on)
+        except ValueError as exc:
+            QMessageBox.information(self.parent_widget, "온보딩", str(exc))
+            return False
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self.parent_widget, "온보딩", f"저장하지 못했습니다.\n{exc}")
+            return False
+        self.changed.emit()
+        return full
+
+    def open_checks(self, pid: str, after=None) -> None:
+        """The shared onboarding checklist (anyone checks, any order; only the checker unchecks)."""
+        p = self.project(pid)
+        if p is None or not p.guide:
+            return
+        from .onboarding_view import GuideCheckDialog
+        dlg = GuideCheckDialog(self, p, self.parent_widget)
+        dlg.exec()
+        if dlg.filled and after is not None:
+            after()
+
+    def take_over(self, pid: str, person: str) -> None:
+        p = self.project(pid)
+        if p is None:
+            return
+        try:
+            W.take_over(p, self.tasks(), person)
+        except ValueError as exc:
+            QMessageBox.information(self.parent_widget, "이어받기", str(exc))
+            return
+        self._run(lambda ps, ts: (ps, W.take_over(next(x for x in ps if x.id == pid), ts, person)))
 
     def resort(self, pid: str, start: date) -> None:
         def change(ps, ts):
@@ -234,16 +318,52 @@ class WorkController(QObject):
         out = []
         for p in self.projects():
             col = project_color(self.board, p.id).name()
+            out += sprint_events(p, self.tasks(p.id), col)
             for t in self.tasks(p.id):
                 d = t.day
-                if d is None:
+                if d is None or t.sprint_id:  # sprint goals show through their sprint's bar
                     continue
                 name = t.title or p.duty()
-                out.append(Event(id=f"work:{t.id}", title=f"{'✓ ' if t.done else ''}{name} · {', '.join(t.people) or '미정'}",
-                                 start=d, end=d, all_day=True, description=f"{p.name} ({p.kind_label})",
+                span = W.turn_span(p, t) if p.kind == "rotation" else (d, d)
+                checks = t.checks()
+                marks = " ".join(f"✓ {n} {int(v[5:7])}/{int(v[8:10])}" for n, v in checks.items() if len(v) == 10)
+                out.append(Event(id=f"work:{t.id}",
+                                 title=f"{'✓ ' if t.done and not marks else ''}{name} · {', '.join(t.people) or '미정'}"
+                                       + (f"  {marks}" if marks else ""),
+                                 start=span[0], end=span[1], all_day=True, description=f"{p.name} ({p.kind_label})",
                                  calendar_id=WORK_CAL, calendar_name="업무", color=col,
-                                 extra={"work_task": t.id, "work_project": p.id}))
+                                 extra={"work_task": t.id, "work_project": p.id, "people": list(t.people),
+                                        "duty": p.kind == "rotation", "project": p.name, "checks": dict(checks),
+                                        "span": (span[0], span[1])}))
         return out
+
+
+def sprint_events(p: W.WorkProject, tasks: list[W.WorkTask], col: str) -> list:
+    """M5: an open sprint as a bar in the 일정 당번 lane (start → 마감, the people of its goals),
+    and its 마감일 as an all-day '◆ 마감' in the 업무 calendar (with the open count when overdue)."""
+    from ..integrations.gcalendar import Event
+    out = []
+    if p.kind != "milestone":
+        return out
+    today = date.today()
+    for s in W.sprints_of(p):
+        a, b = s.start_day, s.due_day
+        if a is None or b is None or s.closed:
+            continue
+        goals = W.goals_of(tasks, s.id)
+        done, total = W.progress(tasks, s.id)
+        people = sorted({n for t in goals if not t.done for n in t.people})
+        out.append(Event(id=f"sprint:{s.id}", title=f"{s.title} · {done}/{total}", start=a, end=b, all_day=True,
+                         description=f"{p.name} (마일스톤){' · ' + s.goal if s.goal else ''}",
+                         calendar_id=WORK_CAL, calendar_name="업무", color=col,
+                         extra={"work_project": p.id, "people": people, "duty": True, "project": p.name,
+                                "checks": {}, "span": (a, b), "sprint": s.id}))
+        left = total - done
+        out.append(Event(id=f"sprint-due:{s.id}", title=f"◆ {s.label} 마감" + (f" · 열림 {left}" if b < today and left else ""),
+                         start=b, end=b, all_day=True, description=p.name, calendar_id=WORK_CAL, calendar_name="업무",
+                         color=tokens.color("orange").name() if b < today and left else col,
+                         extra={"work_project": p.id, "sprint": s.id, "people": people}))
+    return out
 
 
 # ---- menus shared by the month view and the dashboard -----------------------------------
@@ -354,7 +474,7 @@ class PersonChip(QFrame):
         menu.addAction("맨 앞으로", lambda: self.row.place(self.name, 0))
         menu.addAction("맨 뒤로", lambda: self.row.place(self.name, len(self.row.names)))
         menu.addSeparator()
-        menu.addAction("프로젝트에서 빼기", lambda: self.row.remove(self.name))
+        menu.addAction("업무에서 빼기", lambda: self.row.remove(self.name))
         menu.exec(e.globalPos())
 
     def _repolish(self) -> None:
@@ -415,9 +535,10 @@ class PeopleRow(QWidget):
         while self.lay.count():
             it = self.lay.takeAt(0)
             if it.widget() and it.widget() is not self.add_btn:
-                it.widget().hide()
-                it.widget().setParent(None)
-                it.widget().deleteLater()
+                w = it.widget()  # one reference: see home_view._drop_layout
+                w.hide()
+                w.setParent(None)
+                w.deleteLater()
         self.chips = [PersonChip(self, n, i + 1) for i, n in enumerate(self.names)]
         for c in self.chips:
             self.lay.addWidget(c)
@@ -520,15 +641,24 @@ class WorkMonth(QWidget):
         self.ranks: dict[str, int] = {}
         self.current_id = self.next_id = ""
         self.color = tokens.color("accent")
+        self.project: W.WorkProject | None = None  # a 당번 over 주: one bar across its week(s)
+        self.me = ""
         self._chips: list[tuple[QRectF, W.WorkTask]] = []
         self._press: tuple[QPointF, W.WorkTask] | None = None
         self._target: tuple[date | None, str | None, bool] | None = None  # day, task id, valid
-        self.setMinimumHeight(6 * 4 * tokens.space("row-compact"))
+        # responsive (2026-12-04): the month shrinks with the window down to the weekday row +
+        # six weeks of a day number and one chip; days with more chips than fit show '+n'
+        self.setMinimumHeight((1 + 6 * 2) * tokens.space("row-compact"))
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
 
     def _who(self, t: W.WorkTask) -> str:
-        ranks = [str(self.ranks[n]) for n in t.people if n in self.ranks]
-        return (f"{'·'.join(ranks)} · " if ranks else "") + (", ".join(t.people) or "미정")
+        ranks = []
+        for n in t.people:
+            r = self.ranks.get(n)
+            if r and str(r) not in ranks:
+                ranks.append(str(r))
+        names = ["나" if n == self.me else n for n in t.people]
+        return (f"{'·'.join(ranks)} · " if ranks else "") + (", ".join(names) or "미정")
 
     def set_tasks(self, tasks, ranks, current_id, next_id, color) -> None:
         self.tasks, self.ranks = tasks, ranks
@@ -537,7 +667,7 @@ class WorkMonth(QWidget):
 
     def grid_start(self) -> date:
         first = self.month
-        return first - timedelta(days=(first.weekday() + 1) % 7)  # weeks start on Sunday
+        return first - timedelta(days=first.weekday())  # weeks start on Monday (a 주 turn = one row)
 
     def _geom(self):
         head = tokens.space("row-compact")
@@ -570,14 +700,15 @@ class WorkMonth(QWidget):
         sec = tokens.text("label-secondary", "region-box")
         p.setFont(_font("mac-footnote", 600))
         p.setPen(sec)
-        for i, wd in enumerate(WEEKDAYS):
+        for i, wd in enumerate(WEEKDAYS[1:] + WEEKDAYS[:1]):
             p.drawText(QRectF(i * cw, 0, cw, head), Qt.AlignCenter, wd)
         line = tokens.color("separator")
         today = date.today()
         start = self.grid_start()
         by_day: dict[date, list[W.WorkTask]] = {}
+        bars = self.project is not None and self.project.unit in ("week", "asneeded")
         for t in self.tasks:
-            if t.day:
+            if t.day and not bars:
                 by_day.setdefault(t.day, []).append(t)
         self._chips = []
         row_h = tokens.space("row-compact")
@@ -607,14 +738,49 @@ class WorkMonth(QWidget):
                 p.setPen(QPen(c, 2))
                 p.drawRoundedRect(r.adjusted(1, 1, -1, -1), tokens.radius("field"), tokens.radius("field"))
             y = r.top() + row_h
-            for t in sorted(by_day.get(d, []), key=lambda t: (t.done, t.id)):
+            day_tasks = sorted(by_day.get(d, []), key=lambda t: (t.done, t.id))
+            for k, t in enumerate(day_tasks):
                 cr = QRectF(r.left() + pad, y, r.width() - 2 * pad, row_h - 2)
                 if cr.bottom() > r.bottom() - 1:
+                    # no room left in a short cell: say how many are hidden, beside the day number
+                    p.setFont(_font("mac-footnote", None))
+                    p.setPen(sec)
+                    p.drawText(QRectF(r.left(), r.top() + pad, r.width() - pad, row_h - 4),
+                               Qt.AlignVCenter | Qt.AlignRight, f"+{len(day_tasks) - k}")
                     break
                 self._paint_chip(p, cr, t)
                 self._chips.append((cr, t))
                 y += row_h
+        if bars:
+            self._paint_bars(p, start)
         p.end()
+
+    def _paint_bars(self, p: QPainter, start: date) -> None:
+        """주 · 필요할 때: one bar from the turn's first day to its last, cut at the row ends."""
+        row_h = tokens.space("row-compact")
+        pad = tokens.space("space-1")
+        end_grid = start + timedelta(days=41)
+        lanes: dict[int, int] = {}
+        for t in sorted(self.tasks, key=lambda t: (t.date, t.id)):
+            sp = W.turn_span(self.project, t)
+            if sp is None:
+                continue
+            a, b = max(sp[0], start), min(sp[1], end_grid)
+            if a > b:
+                continue
+            d = a
+            while d <= b:
+                row = (d - start).days // 7
+                row_end = min(b, start + timedelta(days=row * 7 + 6))
+                ra, rb = self._cell(d), self._cell(row_end)
+                lane = lanes.get(row, 0)
+                lanes[row] = lane + 1
+                y = ra.top() + row_h + lane * row_h
+                if y + row_h - 2 <= ra.bottom() - 1:
+                    cr = QRectF(ra.left() + pad, y, rb.right() - ra.left() - 2 * pad, row_h - 2)
+                    self._paint_chip(p, cr, t)
+                    self._chips.append((cr, t))
+                d = row_end + timedelta(days=1)
 
     def _paint_chip(self, p: QPainter, r: QRectF, t: W.WorkTask) -> None:
         rad = tokens.radius("value")
@@ -636,9 +802,16 @@ class WorkMonth(QWidget):
             p.setPen(QPen(tokens.color("accent"), 2 if is_target else 1))
             p.drawPath(path)
         p.setPen(fg)
-        p.setFont(_font("mac-footnote", 600 if t.id == self.current_id else None, strike=t.done))
+        checks = t.checks() if self.project is not None else {}
+        marks = "  ".join(f"✓ {'나' if n == self.me else n} {int(v[5:7])}/{int(v[8:10])}"
+                          for n, v in checks.items() if len(v) == 10)
+        p.setFont(_font("mac-footnote", 600 if t.id == self.current_id else None,
+                        strike=t.done and not marks))
         fm = QFontMetrics(p.font())
         inner = r.adjusted(tokens.space("space-1") + 2, 0, -tokens.space("space-1"), 0)
+        if marks and fm.horizontalAdvance(label + marks) + 24 < inner.width():
+            p.drawText(inner, Qt.AlignVCenter | Qt.AlignRight, marks)
+            inner = inner.adjusted(0, 0, -fm.horizontalAdvance(marks) - 12, 0)
         p.drawText(inner, Qt.AlignVCenter | Qt.AlignLeft, fm.elidedText(label, Qt.ElideRight, int(inner.width())))
 
     # -- mouse: press + 4px = drag a chip --
@@ -773,7 +946,7 @@ class ProjectDialog(QDialog):
         super().__init__(parent)
         self.project = project
         self.kind = project.kind if project else kind
-        self.setWindowTitle(("프로젝트 설정" if project else "새 담당 업무" if self.kind == "owner" else f"새 {W.KINDS[self.kind]} 프로젝트"))
+        self.setWindowTitle(("업무 설정" if project else "새 담당 업무" if self.kind == "owner" else f"새 {W.KINDS[self.kind]} 업무"))
         self.setMinimumWidth(tokens.space("inspector-width") * 2)
         lay = QVBoxLayout(self)
         lay.setSpacing(tokens.space("gap-group"))
@@ -782,14 +955,14 @@ class ProjectDialog(QDialog):
         self.name.setPlaceholderText({"rotation": "예: 실험실 청소", "owner": "예: 액체질소 관리"}.get(self.kind, "예: 논문 투고"))
         g.add_row("이름", self.name, expand=True)
         self.duty = QLineEdit(project.task_title if project else "")
-        self.duty.setPlaceholderText("비우면 프로젝트 이름")
+        self.duty.setPlaceholderText("비우면 업무 이름")
         if self.kind == "rotation":
             g.add_row("업무 이름", self.duty, expand=True)
         self.note = QLineEdit(project.note if project else "")
         self.note.setPlaceholderText("예: 매주 금요일 오전 충전 업체 방문")
         if self.kind == "owner":
             g.add_row("메모", self.note, expand=True)
-        lay.addWidget(inset_title("담당 업무" if self.kind == "owner" else f"{W.KINDS[self.kind]} 프로젝트"))
+        lay.addWidget(inset_title("담당 업무" if self.kind == "owner" else f"{W.KINDS[self.kind]} 업무"))
         lay.addWidget(g)
 
         lay.addWidget(inset_title("담당자" if self.kind == "owner" else "담당자 (체크한 순서가 처음 순번)"))
@@ -890,28 +1063,30 @@ class WorkPage(QWidget):
         self.pid = ""
         ctrl.changed.connect(self.refresh)
 
-        root = QVBoxLayout(self)
+        # 공용 업무 온보딩: 만들기… / 편집… swaps the whole canvas for the editor (like 공지 쓰기)
+        from PySide6.QtWidgets import QStackedWidget
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        self.page_stack = QStackedWidget()
+        outer.addWidget(self.page_stack)
+        normal_page = QWidget()
+        self.page_stack.addWidget(normal_page)
+        root = QVBoxLayout(normal_page)
         m = tokens.space("margin")
         root.setContentsMargins(m, m, m, m)
         root.setSpacing(tokens.space("gap-section"))
-        head = QHBoxLayout()
-        title = QLabel("업무")
-        title.setObjectName("pageTitle")
-        sub = QLabel("프로젝트별 담당자와 당번 순서")
-        sub.setObjectName("muted")
-        head.addWidget(title)
-        head.addSpacing(tokens.space("gap-group"))
-        head.addWidget(sub)
-        head.addStretch(1)
-        self.new_btn = icons.set_icon(QPushButton("새 프로젝트"), "plus")
+        from .widgets import PageHeader
+        self.header = PageHeader("업무", "업무별 담당자와 당번 순서")
+        head = self.header.actions
+        self.new_btn = icons.set_icon(QPushButton("새 업무"), "plus")  # one word for it everywhere: 업무 (2026-12-10)
         self.new_btn.setObjectName("primary")
         new_menu = QMenu(self.new_btn)
-        new_menu.addAction("당번제 업무…", lambda: self.new_project("rotation"))
-        new_menu.addAction("마일스톤 프로젝트…", lambda: self.new_project("milestone"))
+        new_menu.addAction("당번 업무…", lambda: self.new_project("rotation"))
+        new_menu.addAction("마일스톤 업무…", lambda: self.new_project("milestone"))
         new_menu.addAction("담당 업무 (일정 없이 담당자만)…", lambda: self.new_project("owner"))
         self.new_btn.setMenu(new_menu)
         head.addWidget(self.new_btn)  # the prominent action: trailing end of the page header
-        root.addLayout(head)
+        root.addWidget(self.header)
 
         body = QHBoxLayout()
         body.setSpacing(tokens.space("gap-group"))
@@ -929,12 +1104,12 @@ class WorkPage(QWidget):
         self.p_title.setObjectName("sectionHeader")
         self.p_meta = QLabel()
         self.p_meta.setObjectName("muted")
-        self.edit_btn = icons.set_icon(QPushButton(), "gearshape", "프로젝트 설정…")
+        self.edit_btn = icons.set_icon(QPushButton(), "gearshape", "업무 설정…")
         self.edit_btn.clicked.connect(self.edit_project)
         self.del_btn = QPushButton()
         self.del_btn.setObjectName("destructive")
         self.del_btn.setProperty("iconOnly", True)
-        icons.set_icon(self.del_btn, "trash", "프로젝트 삭제…")
+        icons.set_icon(self.del_btn, "trash", "업무 삭제…")
         self.del_btn.clicked.connect(self.delete_project)
         ph.addWidget(self.p_title)
         ph.addSpacing(tokens.space("gap-group"))
@@ -1064,9 +1239,9 @@ class WorkPage(QWidget):
         nav.addStretch(1)
         self.hint = QLabel("업무를 끌어 날짜를 바꾸고, 담당자를 업무 위에 놓아 바꿉니다 · ⌘Z 되돌리기")
         self.hint.setObjectName("muted")
-        nav.addWidget(self.prev_btn)
-        nav.addWidget(self.today_btn)
-        nav.addWidget(self.next_btn)
+        from .widgets import glass_capsule
+        self.nav_cap = glass_capsule(self.prev_btn, self.today_btn, self.next_btn)  # ‹ 오늘 › in one capsule
+        nav.addWidget(self.nav_cap)
         dl.addLayout(nav)
         dl.addWidget(self.hint)  # its own line under the month title: wraps when narrow
         self.month = WorkMonth()
@@ -1076,6 +1251,10 @@ class WorkPage(QWidget):
         self.month.task_menu.connect(lambda tid, pos: self._menu(tid, pos))
         self.month.day_activated.connect(self._day_activated)
         dl.addWidget(self.month, 1)
+        # 마일스톤 (2026-12-08): the canvas is the sprint list / one sprint's goals instead
+        from .sprint_view import SprintCanvas
+        self.sprint = SprintCanvas(ctrl)
+        dl.addWidget(self.sprint, 1)
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -1093,14 +1272,42 @@ class WorkPage(QWidget):
         hl = QVBoxLayout(holder)
         hl.setContentsMargins(0, 0, 0, 0)
         hl.addWidget(self.detail)
-        self.empty = QLabel("오른쪽 위 ‘새 프로젝트’로 당번제 업무, 마일스톤 프로젝트, 담당 업무를 만드세요.")
-        self.empty.setObjectName("muted")
-        self.empty.setAlignment(Qt.AlignCenter)
+        from .widgets import EmptyState
+        self.empty = EmptyState("checkmark.circle", "아직 업무가 없습니다",
+                                "당번 업무, 마일스톤 업무, 담당 업무를 만들 수 있어요.", "새 업무…")
+        self.empty.button.clicked.connect(lambda: self.new_btn.showMenu())
         hl.addWidget(self.empty, 1)
         scroll.setWidget(holder)
         body.addWidget(scroll, 1)
         root.addLayout(body, 1)
         QShortcut(QKeySequence.Undo, self, activated=self.ctrl.undo, context=Qt.WidgetWithChildrenShortcut)
+
+        # 당번: 방식 + 순번 in the window's inspector box (draft v8)
+        from .duty_view import DutyInspector
+        from .onboarding_view import OnboardingEditor, WorkInspector
+        self.duty = DutyInspector()
+        self.guide_editor = OnboardingEditor()
+        editor_page = QWidget()
+        el = QVBoxLayout(editor_page)
+        el.setContentsMargins(m, m, m, m)
+        el.addWidget(self.guide_editor)
+        self.page_stack.addWidget(editor_page)
+        self.inspector_panel = WorkInspector(self.duty, self.guide_editor.side)
+        self.inspector_panel.card.open_editor.connect(self.open_onboarding)
+        self.inspector_panel.card.open_checks.connect(lambda: self.ctrl.open_checks(self.pid))
+        self.guide_editor.save.connect(lambda pid, steps, on: self._save_onboarding(pid, steps, on))
+        self.guide_editor.delete_all.connect(lambda pid: self.ctrl.set_onboarding(pid, steps=[]))
+        self.guide_editor.closed.connect(self._onboarding_closed)
+        # 마일스톤: the sprint settings / the open sprint go in the same inspector, above 온보딩
+        from .sprint_view import SprintInspector
+        self.sprint_ins = SprintInspector(self.sprint)
+        self.sprint_ins.edit_people.connect(self.edit_project)
+        self.duty.parentWidget().layout().insertWidget(1, self.sprint_ins)
+        self.duty.changed.connect(self.ctrl.apply_project)
+        self.duty.restart.connect(self.ctrl.restart)
+        self.duty.checked.connect(self.ctrl.check)
+        self.duty.take_over.connect(self.ctrl.take_over)
+        QShortcut(QKeySequence.Undo, self.duty, activated=self.ctrl.undo, context=Qt.WidgetWithChildrenShortcut)
 
     # -- data --
     def set_project(self, project) -> None:
@@ -1129,6 +1336,9 @@ class WorkPage(QWidget):
             cur, _ = W.current_next(self.ctrl.tasks(), p.id)
             if p.kind == "owner":
                 sub = "담당 · " + (", ".join(p.members) or "담당자 없음")
+            elif p.kind == "milestone" and p.sprints:
+                cs = W.current_sprint(p)
+                sub = "마일스톤" + (f" · {cs.label} {W.percent(*W.progress(self.ctrl.tasks(p.id), cs.id))}%" if cs else " · 모두 닫힘")
             else:
                 sub = f"{p.kind_label}" + (f" · 이번 {cur.assignee}" if cur else "")
             it = QListWidgetItem(f"{p.name}\n{sub}")
@@ -1144,23 +1354,43 @@ class WorkPage(QWidget):
         self.empty.setVisible(p is None)
         self.list.setVisible(bool(projects))
         if p is None:
+            self.duty.set_data(None, [], [], "")
+            self.inspector_panel.set_project(None, False)
             return
+        self.inspector_panel.set_project(p, self.can_edit_onboarding(), self.ctrl.guide_state(p.id))
         rot = p.kind == "rotation"
         owner = p.kind == "owner"
+        ms = p.kind == "milestone"
+        if ms and W.needs_sprints(p, self.ctrl.tasks()):
+            from .sprint_view import SprintOps
+            SprintOps(self.ctrl).migrate(p.id)  # old dated steps → 2-week sprints, once (⌘Z undoes it)
+            return
+        from ..core import people as _people
+        me = _people.current_user() or ""
+        self.duty.set_data(p, self.ctrl.tasks(p.id), self.lab_members(), me)
         self.p_title.setText(p.name)
-        self.p_meta.setText(f"담당 업무 · {len(p.members)}명 · 일정 없음" if owner else " · ".join(x for x in (p.kind_label, p.freq_label if rot else "",
+        self.p_meta.setText(f"담당 업무 · {len(p.members)}명 · 일정 없음" if owner else " · ".join(x for x in (p.kind_label, p.unit_label if rot else "",
                                                      f"담당 {len(p.members)}명", f"{p.per_turn}명씩" if rot and p.per_turn > 1 else "", p.duty() if rot and p.task_title else "")
                                        if x))
         self.people.set_names(p.members)
         self.people_title.setText("담당자" if owner else "담당자 순번")
+        # 당번: the people and the 방식 live in the inspector; the canvas is the calendar
+        for w in (self.people_title, self.people):
+            w.setVisible(not rot and not ms)  # 마일스톤: 사람 in the inspector
         for w in (self.rot_title, self.rot):
-            w.setVisible(rot)
-        self.add_ms.setVisible(p.kind == "milestone")
-        for w in (self.month_label, self.prev_btn, self.today_btn, self.next_btn, self.hint, self.month):
-            w.setVisible(not owner)
+            w.setVisible(False)
+        self.add_ms.setVisible(False)  # 마일스톤: goals are added in a sprint
+        for w in (self.month_label, self.nav_cap, self.month):
+            w.setVisible(not owner and not ms)
+        self.hint.setVisible(False)
+        self.sprint.setVisible(ms)
+        self.sprint_ins.setVisible(ms)
+        if ms:
+            self.sprint.set_project(p.id)
+            self.sprint_ins.refresh()
         self.owner_box.setVisible(owner)
         if owner:
-            self.owner_memo.setText(p.note or "메모 없음 · 프로젝트 설정(톱니바퀴)에서 적어요")
+            self.owner_memo.setText(p.note or "메모 없음 · 업무 설정(톱니바퀴)에서 적어요")
             reqs = [r for r in self.ctrl.requests() if r.work_id == p.id][:5]
             self.owner_reqs.setText("\n\n".join(f"{r.memo}\n{r.sender} → {', '.join(r.to)} · {r.date} · "
                                                 f"{'확인함' if r.acked else '확인 전'}" for r in reqs)
@@ -1186,10 +1416,43 @@ class WorkPage(QWidget):
         self._period_changed()
         self.per_turn.setRange(1, max(1, len(p.members)))
         self.per_turn.setValue(max(1, min(p.per_turn, len(p.members) or 1)))
-        ranks = {m: i + 1 for i, m in enumerate(p.members)} if rot else {}
+        ranks = {m: i + 1 for i, g in enumerate(p.groups()) for m in g} if rot else {}
+        self.month.project = p if rot else None
+        self.month.me = me
         self.month.set_tasks(self.ctrl.tasks(p.id), ranks, cur.id if cur else "", nxt.id if nxt else "",
                              project_color(self.ctrl.board, p.id))
         self.month_label.setText(f"{self.month.month.year}년 {self.month.month.month}월")
+
+    # -- 공용 업무 온보딩 --
+    def can_edit_onboarding(self) -> bool:
+        from ..core import people as _people
+        members = self.project_obj.members() if self.project_obj is not None else []
+        return W.can_edit_onboarding(members, _people.current_user())
+
+    def editing_onboarding(self) -> bool:
+        return self.page_stack.currentIndex() == 1
+
+    def open_onboarding(self, readonly: bool = False) -> None:
+        p = self.ctrl.project(self.pid)
+        if p is None or self.editing_onboarding():
+            return
+        readonly = readonly or not self.can_edit_onboarding()
+        if readonly and not p.guide:
+            return
+        self.guide_editor.open(p, readonly)
+        self.page_stack.setCurrentIndex(1)
+        self.inspector_panel.set_editing(True)
+
+    def _save_onboarding(self, pid: str, steps: list, visible: bool) -> None:
+        if self.ctrl.project(pid) is None:
+            QMessageBox.information(self, "온보딩", "이 업무가 지워져서 온보딩을 저장하지 못했어요.")
+            return
+        self.ctrl.set_onboarding(pid, steps=steps, visible=visible)
+
+    def _onboarding_closed(self) -> None:
+        self.page_stack.setCurrentIndex(0)
+        self.inspector_panel.set_editing(False)
+        self.refresh()
 
     def _picked(self, it, _old=None) -> None:
         if it is not None:
@@ -1214,7 +1477,12 @@ class WorkPage(QWidget):
         dlg = ProjectDialog(self, self.lab_members(), kind=kind)
         if dlg.exec():
             p = dlg.result_project()
+            if p.kind == "milestone":  # 2-week sprints, the first from this week's Monday
+                p = W.replace(p, every=W.SPRINT_WEEKS, start=W.week_start(date.today()).isoformat())
+                p = W.add_sprint(p)[0]
             self.ctrl.upsert_project(p)
+            if p.kind == "rotation" and p.members:
+                self.ctrl.apply_project(p)  # lay the turns out from this week, in the chosen order
             self.pid = p.id
             self.refresh()
 
@@ -1231,7 +1499,7 @@ class WorkPage(QWidget):
         if p is None:
             return
         n = len(self.ctrl.tasks(p.id))
-        if confirm_delete(self, "프로젝트 삭제", f"‘{p.name}’과 업무 {n}개를 삭제할까요?") == QMessageBox.Yes:
+        if confirm_delete(self, "업무 삭제", f"‘{p.name}’과 그 차례 {n}개를 삭제할까요?") == QMessageBox.Yes:
             self.ctrl.delete_project(p.id)
 
     def _remove_person(self, name: str) -> None:
@@ -1332,9 +1600,9 @@ class _TintDelegate(QStyledItemDelegate):
 
 
 class WorkSection(QFrame):
-    """Dashboard: one box, like the shortage list box. One row per 업무:
-    업무 | 이번 담당자 | 날짜 | 다음 담당자 | 날짜. Clicking the highlighted (blue) person
-    marks that turn done: it is struck through and the highlight moves to the next person.
+    """Dashboard: one box, like the shortage list box. One row per 업무: 업무 | 이번 담당자 | 날짜.
+    Clicking the highlighted (blue) person marks that turn done; the row then shows the next
+    turn (who comes later is on the 연구실 2주 timeline, 2026-12-09, so 다음 담당자 · 날짜 are gone).
     The undo button next to the title takes the last change back."""
     open_project = Signal(str)
     COLS = ["업무", "이번 담당자", "날짜", "다음 담당자", "날짜"]
@@ -1359,7 +1627,7 @@ class WorkSection(QFrame):
         self.open_btn.clicked.connect(lambda: self.open_project.emit(""))
         head.addWidget(self.open_btn)
         lay.addLayout(head)
-        sub = QLabel("파란 담당자를 누르면 완료되어 가로줄이 그어지고 다음 담당자로 넘어갑니다 · 두 번 누르면 업무 탭에서 열립니다")
+        sub = QLabel("파란 담당자를 누르면 완료되고 다음 차례로 넘어갑니다 · 두 번 누르면 업무 탭에서 열립니다")
         sub.setObjectName("muted")
         sub.setWordWrap(True)
         lay.addWidget(sub)
@@ -1390,7 +1658,8 @@ class WorkSection(QFrame):
         self.refresh()
 
     def refresh(self) -> None:
-        projects = [p for p in self.ctrl.projects() if p.kind != "owner"]
+        # 마일스톤 with sprints: shown in the 스프린트 box under this one (sprint_view.SprintSection)
+        projects = [p for p in self.ctrl.projects() if p.kind != "owner" and not (p.kind == "milestone" and p.sprints)]
         self.setVisible(bool(projects))
         tasks = self.ctrl.tasks()
         self.title.setText(f"업무 {len(projects)}개")
@@ -1412,12 +1681,17 @@ class WorkSection(QFrame):
             if p.kind == "milestone" and nxt:
                 cells[3] = (f"{who(nxt)} ({nxt.title})", nxt)
             highlight = nxt if struck else cur
+            if struck and nxt is not None:  # this turn is done: the row moves on to the next one
+                cells[1] = (who(nxt) if p.kind != "milestone" else f"{who(nxt)} ({nxt.title})", nxt)
+                cells[2] = (nxt.date, nxt)
+                if p.kind == "milestone":
+                    cells[0] = (f"{p.name} · {nxt.title}", None)
             self._blue.append(highlight.id if highlight else "")
             for c, (text, t) in enumerate(cells):
                 it = QTableWidgetItem(text)
                 it.setData(Qt.UserRole, t.id if t else "")
                 f = it.font()
-                if t is not None and t is cur and struck:
+                if t is not None and t is cur and struck and nxt is None:
                     f.setStrikeOut(True)
                     it.setForeground(sec)
                 if t is not None and highlight is not None and t.id == highlight.id:
@@ -1431,6 +1705,8 @@ class WorkSection(QFrame):
                     it.setToolTip(f"{p.name} · {p.kind_label}" + (f" · {p.freq_label}" if p.kind == "rotation" else ""))
                 self.table.setItem(r, c, it)
             self.table.setRowHeight(r, tokens.space("control-md") + tokens.space("space-2"))
+        for c in (3, 4):  # 다음 담당자 · 날짜: shown by the 연구실 2주 timeline instead
+            self.table.setColumnHidden(c, True)
         h = self.table.horizontalHeader().height() + sum(self.table.rowHeight(r) for r in range(len(projects))) + 2
         self.table.setFixedHeight(max(h, self.table.horizontalHeader().height() + 2))
 

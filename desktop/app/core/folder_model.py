@@ -17,11 +17,14 @@ from __future__ import annotations
 import json
 import shutil
 import threading
+import time
 import unicodedata
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from . import storage, xlsx_merge
 from .importer import Table, plan_columns
 from .models import DEFAULT_THRESHOLD
 from .project import Project
@@ -32,18 +35,32 @@ from .sheet_io import (SPREADSHEET_SUFFIXES, _read_xlsx, apply_ops, convert_xls,
 OVERLAY_NAME = "Asset Manager 설정.json"
 LEGACY_PROJECT = "Asset Manager.labproj"
 XLS_ARCHIVE_FOLDER = "_원본 xls"
+MANIFEST = "files.json"  # what is in the cache and at which revision (load_cached)
+DOWNLOADS = 6            # files read from Drive at the same time
+HISTORY_KEEP = 6  # versions of a folder-storage file kept on this Mac (conflicted-copy merge base)
 from .notices import NOTICE_NAME  # noqa: E402
 from .work import WORK_NAME  # noqa: E402
 # files of other features in an old one-folder layout: never inventory categories
 FEATURE_FILES = {"장비 예약.xlsx": "reservations", "주문 요청.xlsx": "order_requests",
                  "예산 입출 내역.xlsx": "budget"}
 PERSONAL_FOLDER = "Personal Asset"
-SHARED_SETTINGS = ("calendar", "webapp", "notice_vote")  # generic settings kept in the folder's settings file (webapp: mobile web app password; notice_vote: key for anonymous ballots)
+SHARED_SETTINGS = ("calendar", "webapp", "schedule_import", "notice_vote", "locations", "locations_migrated",
+                   "dash_layout")  # dash_layout: each person's dashboard card layout (core/dash_layout.py); locations: 보관 위치 lists (places.py); generic settings kept in the folder's settings file (webapp: mobile web app password; schedule_import: names learned from schedule pictures; notice_vote: key for anonymous ballots)
 DEFAULT_STOP_MARKERS = ["최근 주문내역"]
 
 
 def nfc(text: str) -> str:
     return unicodedata.normalize("NFC", text or "")
+
+
+def cache_stem(file_id: str) -> str:
+    """The cached copy's file name for a file id. Drive ids are used as they are (the
+    caches made so far stay valid); ids from other storages are paths, so they are
+    turned into one safe name."""
+    if "/" not in file_id and ":" not in file_id:
+        return file_id
+    import hashlib
+    return "x-" + hashlib.sha1(file_id.encode("utf-8")).hexdigest()[:20]
 
 
 def is_native_sheet(rf) -> bool:
@@ -78,6 +95,7 @@ class FileState:
     ops: list[dict] = field(default_factory=list)
     file_ops: list[tuple] = field(default_factory=list)  # ("rename", name) / ("trash",)
     native: bool = False  # a Google Sheet: edited cell by cell through the Sheets API
+    sent: list[dict] = field(default_factory=list)  # cell edits last written (folder storages: overwrite check)
 
     @property
     def suffix(self) -> str:
@@ -93,6 +111,7 @@ class FlushResult:
     uploaded: list[str] = field(default_factory=list)
     remote_changed: bool = False       # someone else edited a file meanwhile; reload to see it
     skipped: list[str] = field(default_factory=list)
+    waiting: list[str] = field(default_factory=list)   # files not written yet (open in Excel, syncing)
 
 
 class FolderModel:
@@ -111,6 +130,11 @@ class FolderModel:
         self.overlay_patches: list[tuple[tuple, Any]] = []
         self.lock = threading.RLock()
         self.project: Project | None = None
+        self.alerts: list[str] = []                 # for the person: merges, overwritten edits
+        self.lost: dict[str, list[dict]] = {}       # file id -> our edits a later save undid
+        self._told: set[tuple] = set()
+        self.cache_key = ""     # which locations the cache belongs to; "" = never reused
+        self._listed = True     # False after load_cached: the remote has not been listed yet
         self._reset_maps()
 
     def _reset_maps(self) -> None:
@@ -123,6 +147,7 @@ class FolderModel:
     # ---- loading (no sqlite here: may run off the UI thread) ---------------
     def load(self) -> None:
         """Download every spreadsheet and the settings file into a fresh cache."""
+        (self.cache_dir / MANIFEST).unlink(missing_ok=True)
         if self.files_dir.exists():
             shutil.rmtree(self.files_dir)
         self.files_dir.mkdir(parents=True)
@@ -131,6 +156,7 @@ class FolderModel:
         self.work_id = ""
         self.feature_ids = {}
         legacy = None
+        sheets = []
         for rf in self.remote.list_files():
             name = nfc(rf.name)
             if self._feature_file(rf, name):
@@ -144,7 +170,13 @@ class FolderModel:
             elif name == LEGACY_PROJECT:
                 legacy = rf
             elif is_inventory_sheet(rf, name):
-                self._download_file(rf)
+                sheets.append(rf)
+        # the waiting is nearly all network, one request per file: several at a time
+        with ThreadPoolExecutor(DOWNLOADS) as pool:
+            list(pool.map(lambda rf: self.remote.download(rf.id, self._cache_path(rf)), sheets))
+        for rf in sheets:
+            self._read_file(rf)
+        self._listed = True
         if self.overlay_id:
             dest = self.cache_dir / "overlay.json"
             self.remote.download(self.overlay_id, dest)
@@ -155,6 +187,62 @@ class FolderModel:
             self.overlay.setdefault("categories", {})
         elif legacy is not None:
             self._migrate_legacy(legacy)
+        self.save_manifest()
+
+    # ---- opening from what is already on this Mac ----------------------------------
+    def save_manifest(self) -> None:
+        """Remember which revision each cached file is, so the next launch can open at
+        once. Only synced content is in the cache: queued edits live in memory."""
+        if not self.cache_key:
+            return
+        with self.lock:
+            data = {"key": self.cache_key, "overlay_id": self.overlay_id, "overlay_rev": self.overlay_rev,
+                    "notice_id": self.notice_id, "work_id": self.work_id, "feature_ids": self.feature_ids,
+                    "files": [{"id": f.id, "name": f.name, "path": f.path.name, "revision": f.revision,
+                               "folder": f.folder, "native": f.native} for f in self.files.values()]}
+        dest = self.cache_dir / MANIFEST
+        tmp = dest.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(dest)
+
+    def load_cached(self) -> bool:
+        """Read the files as they were at the last sync, without the network. False when
+        there is nothing usable. refresh_changed() then fetches what changed since."""
+        try:
+            data = json.loads((self.cache_dir / MANIFEST).read_text(encoding="utf-8"))
+            if not self.cache_key or data["key"] != self.cache_key:
+                return False
+            overlay = {"version": 1}
+            if data["overlay_id"]:
+                overlay = json.loads((self.cache_dir / "overlay.json").read_text(encoding="utf-8"))
+            overlay.setdefault("categories", {})
+            files = {}
+            for d in data["files"]:
+                path = self.files_dir / d["path"]
+                if path.exists():  # a missing one is downloaded by the next sync
+                    fs = files[d["id"]] = FileState(d["id"], d["name"], path, d["revision"], folder=d["folder"],
+                                                    native=d["native"])
+                    try:
+                        fs.tables = read_grid(path)
+                    except Exception:  # noqa: BLE001  same as _read_file: shown empty
+                        fs.tables = []
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return False
+        if data["files"] and not files:
+            return False
+        self.files, self.overlay = files, overlay
+        self.overlay_id, self.overlay_rev = data["overlay_id"], data["overlay_rev"]
+        self.notice_id, self.work_id = data["notice_id"], data["work_id"]
+        self.feature_ids = dict(data["feature_ids"])
+        self._listed = False
+        return True
+
+    def _ensure_listed(self) -> None:
+        """The remote learns names, folders and file types from a listing: one is needed
+        before the first write after load_cached()."""
+        if not self._listed:
+            self.remote.list_files()
+            self._listed = True
 
     def _feature_file(self, rf, name: str) -> bool:
         """A file of another feature (budget, reservations, order requests): remember its
@@ -168,18 +256,155 @@ class FolderModel:
             return True
         return False
 
+    def _cache_path(self, rf) -> Path:
+        return self.files_dir / f"{cache_stem(rf.id)}{'.xlsx' if is_native_sheet(rf) else Path(rf.name).suffix.lower()}"
+
     def _download_file(self, rf) -> FileState:
-        native = is_native_sheet(rf)
-        path = self.files_dir / f"{rf.id}{'.xlsx' if native else Path(rf.name).suffix.lower()}"
-        self.remote.download(rf.id, path)  # a Google Sheet arrives as an .xlsx export
+        self.remote.download(rf.id, self._cache_path(rf))  # a Google Sheet arrives as an .xlsx export
+        return self._read_file(rf)
+
+    def _read_file(self, rf) -> FileState:
+        path = self._cache_path(rf)
         fs = FileState(rf.id, nfc(rf.name), path, rf.version, folder=nfc(getattr(rf, "folder", "") or ""),
-                       native=native)
+                       native=is_native_sheet(rf))
         try:
             fs.tables = read_grid(path)
         except Exception:  # noqa: BLE001  unreadable file: show it empty rather than fail the folder
             fs.tables = []
         self.files[rf.id] = fs
+        self._snapshot(fs)
         return fs
+
+    # ---- files other people also edit directly (folder storages) ------------------
+    @staticmethod
+    def _local(file_id: str) -> bool:
+        return storage.PROVIDERS[storage.provider_of(file_id)].local
+
+    def _snapshot(self, fs: FileState) -> None:
+        """Keep the last few versions of a folder-storage file on this Mac: the base a
+        sync client's conflicted copy is merged against."""
+        if not self._local(fs.id) or not fs.path.exists():
+            return
+        d = self.cache_dir / "history" / cache_stem(fs.id)
+        d.mkdir(parents=True, exist_ok=True)
+        dest = d / f"{time.time_ns()}{fs.path.suffix}"
+        shutil.copyfile(fs.path, dest)
+        for old in sorted(d.iterdir())[:-HISTORY_KEEP]:
+            old.unlink(missing_ok=True)
+
+    def _history(self, file_id: str) -> list[Path]:
+        d = self.cache_dir / "history" / cache_stem(file_id)
+        return sorted(d.iterdir(), reverse=True) if d.is_dir() else []
+
+    def _alert(self, key: tuple, text: str) -> None:
+        if key not in self._told:
+            self._told.add(key)
+            self.alerts.append(text)
+
+    def take_alerts(self) -> list[str]:
+        with self.lock:
+            out, self.alerts = self.alerts, []
+        return out
+
+    def _merge_conflict_copies(self) -> bool:
+        """Fold the sync client's conflicted copies back into their file: every cell the
+        copy changed that the file did not is written into the file; a cell both changed
+        is left as the file has it and reported. A merged copy leaves the shared folder
+        (archived on this Mac). True when a file was changed."""
+        copies = getattr(self.remote, "conflict_copies", None)
+        if copies is None:
+            return False
+        changed = False
+        for copy_id, orig_id in copies():
+            fs = self.files.get(orig_id)
+            name = storage.local_id(copy_id).rpartition("/")[2]
+            if fs is None or fs.native or fs.ops or fs.file_ops:
+                if fs is None:
+                    self._alert(("copy", copy_id), f"충돌 사본이 있지만 원본을 찾지 못했습니다: {name} (직접 확인해 주세요)")
+                continue
+            try:  # only versions this Mac saw before the copy was saved can be its ancestor
+                saved = int(str(self.remote.revision(copy_id)).split("-")[0])
+            except (ValueError, OSError):
+                saved = None
+            history = [h for h in self._history(orig_id) if saved is None or int(h.stem) < saved]
+            if not history:
+                self._alert(("copy", copy_id), f"충돌 사본이 있습니다: {name} (비교할 이전 버전이 없어 직접 확인해 주세요)")
+                continue
+            work = self.cache_dir / "merge"
+            work.mkdir(parents=True, exist_ok=True)
+            ours = work / f"ours{fs.path.suffix}"
+            theirs = work / f"theirs{Path(name).suffix}"
+            try:
+                self.remote.download(copy_id, theirs)
+                t = xlsx_merge.read_values(theirs)
+                # the base: the version of ours the copy is closest to (its likely ancestor)
+                base = min((xlsx_merge.read_values(h) for h in history),
+                           key=lambda g: xlsx_merge.distance(g, t))
+                for attempt in range(3):
+                    self.remote.download(orig_id, ours)
+                    m = xlsx_merge.three_way(base, xlsx_merge.read_values(ours), t)
+                    if m.empty:
+                        break
+                    xlsx_merge.apply_changes(ours, m)
+                    try:
+                        rf = self.remote.update(orig_id, ours)
+                        break
+                    except storage.RemoteChanged:
+                        continue
+                else:
+                    continue
+            except (storage.FileBusy, storage.ReadOnlyStorage) as exc:
+                self._alert(("copy-wait", copy_id), f"충돌 사본 병합 대기: {exc}")
+                continue
+            finally:
+                ours.unlink(missing_ok=True)
+                theirs.unlink(missing_ok=True)
+            n = len(m.changes) + sum(len(r) for r in m.appended.values())
+            if not m.empty:
+                changed = True
+            if m.clean:
+                archive = getattr(self.remote, "archive_copy", None)
+                if archive is not None:
+                    archive(copy_id)
+                self._alert(("copy", copy_id), f"{fs.stem}: 충돌 사본을 합쳤습니다 ({n}칸). 사본은 이 Mac 보관함으로 옮겼습니다."
+                            if n else f"{fs.stem}: 내용이 같은 충돌 사본을 이 Mac 보관함으로 옮겼습니다.")
+            else:
+                detail = [f"{sh} {r + 1}행 {c + 1}열: 파일 '{o}' / 사본 '{t_}'" for sh, r, c, o, t_ in m.conflicts[:8]]
+                detail += m.structural[:4]
+                self._alert(("copy", copy_id, len(m.conflicts), len(m.structural)),
+                            f"{fs.stem}: 충돌 사본 {name}에서 {n}칸을 합쳤고, 같은 칸을 서로 다르게 고친 곳은 "
+                            f"파일 값을 그대로 두었습니다. 사본은 그대로 두었으니 확인해 주세요.\n" + "\n".join(detail))
+        return changed
+
+    def _check_overwritten(self, old: FileState | None, fs: FileState) -> None:
+        """Our last edits to the file, put back to their earlier values by a later save
+        (someone saved a copy opened before them): kept to offer 다시 적용 / 버리기."""
+        if old is None or not old.sent or fs.suffix in (".csv", ".tsv"):
+            return
+        try:
+            lost = xlsx_merge.lost_cells(fs.path, old.sent)
+        except Exception:  # noqa: BLE001  unreadable: nothing to say
+            lost = []
+        if lost:
+            self.lost[fs.id] = lost
+            self._alert(("lost", fs.id, fs.revision),
+                        f"{fs.stem}: 다른 곳에서 예전 파일로 저장해 앱에서 바꾼 {len(lost)}칸이 되돌아갔습니다. "
+                        "‘다시 적용’ 또는 ‘버리기’를 골라 주세요.")
+
+    def reapply_lost(self, file_id: str) -> int:
+        """Queue the overwritten edits again (they go out on the next sync; rebuild after)."""
+        with self.lock:
+            ops = self.lost.pop(file_id, [])
+            fs = self.files.get(file_id)
+            if fs is None:
+                return 0
+            for op in ops:
+                fs.ops.append(dict(op))
+        return len(ops)
+
+    def discard_lost(self, file_id: str) -> None:
+        with self.lock:
+            self.lost.pop(file_id, None)
 
     def refresh_changed(self) -> bool:
         """Download only the files that changed elsewhere since they were read (new ones,
@@ -220,16 +445,26 @@ class FolderModel:
             if fs is None or fs.revision != rf.version:
                 self.files_dir.mkdir(parents=True, exist_ok=True)
                 with self.lock:
-                    self._download_file(rf)
+                    new = self._download_file(rf)
+                    self._check_overwritten(fs, new)
                 changed = True
             elif fs.name != name or fs.folder != nfc(getattr(rf, "folder", "") or ""):
                 fs.name, fs.folder = name, nfc(getattr(rf, "folder", "") or "")
                 changed = True
+        if self._merge_conflict_copies():
+            for rf in self.remote.list_files():  # read the merged files again
+                fs = self.files.get(rf.id)
+                if fs is not None and fs.revision != rf.version and not (fs.ops or fs.file_ops):
+                    with self.lock:
+                        self._download_file(rf)
+            changed = True
         with self.lock:
             for fid in set(self.files) - seen:
                 if not (self.files[fid].ops or self.files[fid].file_ops):
                     self.files.pop(fid).path.unlink(missing_ok=True)
                     changed = True
+        self._listed = True
+        self.save_manifest()
         return changed
 
     def changed_files(self) -> bool:
@@ -264,8 +499,9 @@ class FolderModel:
         cats = self.overlay.setdefault("categories", {})
         order = sorted(self.files.values(),
                        key=lambda f: (cats.get(f.id, {}).get("sort_order", 10_000), f.name.lower()))
-        for fs in order:
-            self._build_category(project, fs, cats.get(fs.id, {}))
+        with project.bulk_index():
+            for fs in order:
+                self._build_category(project, fs, cats.get(fs.id, {}))
         if self.overlay.get("briefing"):
             project.set_briefing(self.overlay["briefing"], notify=False)
         for key in SHARED_SETTINGS:
@@ -375,6 +611,22 @@ class FolderModel:
         f = project.field_by_role(cid, role)
         return self.field_cols.get(f.id, {}).get(sheet) if f else None
 
+    def fresh_setting(self, key: str):
+        """A shared setting as the settings file on Drive has it now (another device may have
+        just written it); the copy read at launch when the file can't be fetched."""
+        with self.lock:
+            fid, have = self.overlay_id, self.overlay.get(key)
+        if not fid or self.remote is None:
+            return have
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "overlay.json"
+            self.remote.download(fid, dest)
+            try:
+                return json.loads(dest.read_text(encoding="utf-8")).get(key, have)
+            except ValueError:
+                return have
+
     # ---- overlay ------------------------------------------------------------
     def _set_overlay(self, path: tuple, value: Any) -> None:
         with self.lock:
@@ -400,6 +652,7 @@ class FolderModel:
             return fs
         # The old binary format can't be edited in place: save it as .xlsx next to it
         # and move the original into a subfolder (nothing is deleted).
+        self._ensure_listed()
         new_path = fs.path.with_suffix(".xlsx")
         convert_xls(fs.path, new_path)
         rf = self.remote.upload_new(f"{fs.stem}.xlsx", new_path, fs.folder) if fs.folder \
@@ -409,7 +662,7 @@ class FolderModel:
         with self.lock:
             del self.files[old_id]
             fs.id, fs.name, fs.revision = rf.id, nfc(rf.name), rf.version
-            final = self.files_dir / f"{rf.id}.xlsx"
+            final = self.files_dir / f"{cache_stem(rf.id)}.xlsx"
             new_path.replace(final)
             fs.path = final
             self.files[fs.id] = fs
@@ -463,7 +716,8 @@ class FolderModel:
         f = self.project.field(field_id)
         is_name = f is not None and f.role == "name"
         anchor = self._anchor(item_id, sheet, override=old if is_name else None)
-        self._queue(fs, {"op": "set", "sheet": sheet, "row": row, "col": col, "value": new, "anchor": anchor})
+        self._queue(fs, {"op": "set", "sheet": sheet, "row": row, "col": col, "value": new, "anchor": anchor,
+                         "old": old})
         if is_name:
             self._rekey_item(item_id, sheet, new)
 
@@ -591,7 +845,7 @@ class FolderModel:
         folder = PERSONAL_FOLDER if cat.scope == "personal" else ""
         rf = (self.remote.upload_new(f"{cat.name}.xlsx", tmp, folder) if folder
               else self.remote.upload_new(f"{cat.name}.xlsx", tmp))
-        path = self.files_dir / f"{rf.id}.xlsx"
+        path = self.files_dir / f"{cache_stem(rf.id)}.xlsx"
         tmp.replace(path)
         fs = FileState(rf.id, nfc(rf.name), path, rf.version, folder=folder)
         fs.sheets["Sheet1"] = SheetState("Sheet1", 0, 0, 0, False)
@@ -742,6 +996,7 @@ class FolderModel:
 
     def flush(self) -> FlushResult:
         res = FlushResult()
+        self._ensure_listed()
         with self.lock:
             work = [(fs, fs.ops[:], fs.file_ops[:]) for fs in list(self.files.values()) if fs.ops or fs.file_ops]
             for fs, ops, fops in work:
@@ -750,6 +1005,12 @@ class FolderModel:
         for i, (fs, ops, fops) in enumerate(work):
             try:
                 self._flush_file(fs, ops, fops, res)
+            except (storage.FileBusy, storage.ReadOnlyStorage) as exc:
+                with self.lock:  # this file waits (open in Excel, syncing); the others go on
+                    fs.ops[:0] = ops
+                    fs.file_ops[:0] = fops
+                res.waiting.append(str(exc))
+                continue
             except Exception:
                 with self.lock:  # keep everything not yet sent for the next try
                     for fs2, ops2, fops2 in work[i:]:
@@ -757,6 +1018,7 @@ class FolderModel:
                         fs2.file_ops[:0] = fops2
                 raise
         self._flush_overlay(res)
+        self.save_manifest()
         return res
 
     def _flush_file(self, fs: FileState, ops: list[dict], fops: list[tuple], res: FlushResult) -> None:
@@ -769,21 +1031,32 @@ class FolderModel:
         if ops and fs.native:
             self._flush_native(fs, ops, res)
         elif ops:
-            rev = self.remote.revision(fs.id)
-            changed = rev != fs.revision
-            if changed:
-                self.remote.download(fs.id, fs.path)
-                res.remote_changed = True
-            tmp = fs.path.with_name(fs.path.stem + ".upload" + fs.path.suffix)
-            shutil.copyfile(fs.path, tmp)
-            try:
-                result = apply_ops(tmp, ops, relocate=changed)
-                rf = self.remote.update(fs.id, tmp)
-                tmp.replace(fs.path)
-            finally:
-                if tmp.exists():
-                    tmp.unlink()
+            local = self._local(fs.id)
+            for attempt in range(3 if local else 1):
+                rev = self.remote.revision(fs.id)
+                changed = rev != fs.revision
+                if changed or (local and attempt == 0):
+                    # a folder storage: always start from the file as it is now
+                    self.remote.download(fs.id, fs.path)
+                    res.remote_changed = res.remote_changed or changed
+                tmp = fs.path.with_name(fs.path.stem + ".upload" + fs.path.suffix)
+                shutil.copyfile(fs.path, tmp)
+                try:
+                    result = apply_ops(tmp, ops, relocate=changed or local)
+                    rf = self.remote.update(fs.id, tmp)
+                    tmp.replace(fs.path)
+                    break
+                except storage.RemoteChanged:
+                    fs.revision = ""  # saved by someone just now: read it again, edits on top
+                    if attempt == 2:
+                        raise storage.FileBusy(f"{fs.name}: 계속 바뀌고 있어 잠시 뒤 저장합니다.")
+                finally:
+                    if tmp.exists():
+                        tmp.unlink()
             fs.revision = rf.version
+            if local:
+                fs.sent = [op for op in ops if op.get("op") == "set" and "old" in op]
+                self._snapshot(fs)
             try:  # the cached grid now holds our edits too (a later rebuild must not lose them)
                 fs.tables = read_grid(fs.path)
             except Exception:  # noqa: BLE001
@@ -848,6 +1121,7 @@ class FolderModel:
             else:
                 rf = self.remote.upload_new(OVERLAY_NAME, path)
                 self.overlay_id = rf.id
+            (self.cache_dir / "overlay.json").write_text(text, encoding="utf-8")  # what Drive has now
             self.overlay_rev = rf.version
             res.uploaded.append(OVERLAY_NAME)
         except Exception:

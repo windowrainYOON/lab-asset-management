@@ -80,9 +80,13 @@ def nfc(text: str) -> str:
 class Location:
     id: str = ""
     path: str = ""   # shown to people: "Assets/Common Asset/" (relative to the root)
+    provider: str = "gdrive"  # core.storage.PROVIDERS key; for a local one `id` is a path in it
 
     def to_dict(self) -> dict:
-        return {"id": self.id, "path": self.path}
+        d = {"id": self.id, "path": self.path}
+        if self.provider != "gdrive":  # Drive entries stay exactly as before (the web app reads them)
+            d["provider"] = self.provider
+        return d
 
 
 @dataclass
@@ -104,9 +108,16 @@ class LocationSet:
         loc = self.locations.get(role)
         return loc.path if loc else ""
 
-    def set(self, role: str, file_id: str, path: str = "") -> None:
+    def provider(self, role: str) -> str:
+        loc = self.locations.get(role)
+        return loc.provider if loc else "gdrive"
+
+    def on_drive(self, role: str) -> bool:
+        return self.provider(role) == "gdrive"
+
+    def set(self, role: str, file_id: str, path: str = "", provider: str = "gdrive") -> None:
         if file_id:
-            self.locations[role] = Location(file_id, path)
+            self.locations[role] = Location(file_id, path, provider or "gdrive")
         else:
             self.locations.pop(role, None)
 
@@ -125,7 +136,7 @@ class LocationSet:
                    if k in d})
         for role, loc in (d.get("locations") or {}).items():
             if isinstance(loc, dict) and loc.get("id"):
-                s.locations[role] = Location(loc["id"], loc.get("path", ""))
+                s.locations[role] = Location(loc["id"], loc.get("path", ""), loc.get("provider") or "gdrive")
         return s
 
     @classmethod
@@ -211,6 +222,21 @@ def remember_set(s: LocationSet) -> None:
     data["last_location_set"] = s.id
     data["last_project"] = f"gdrive:{s.root_id}"
     save_folder_favorite(data, s)
+    settings.save_settings(data)
+
+
+def update_set(s: LocationSet) -> None:
+    """Save a changed set in its place, without making it the last opened one."""
+    from . import settings
+    data = settings.load_settings()
+    sets = data.get("location_sets", [])
+    for i, d in enumerate(sets):
+        if d.get("id") == s.id:
+            sets[i] = s.to_dict()
+            break
+    else:
+        sets.append(s.to_dict())
+    data["location_sets"] = sets
     settings.save_settings(data)
 
 

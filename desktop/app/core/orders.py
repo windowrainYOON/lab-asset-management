@@ -41,6 +41,7 @@ _HEADERS = {
     "orderer": ("주문자", "ordered by", "requester"),
     "size": ("용량", "size", "volume"),
     "size_unit": ("단위",),
+    "price": ("단가", "가격", "price"),
 }
 _DATE_RE = re.compile(r"(\d{4})\s*[-./]\s*(\d{1,2})\s*[-./]\s*(\d{1,2})")
 
@@ -73,6 +74,8 @@ class Order:
     source: str = ""  # order file name
     size: str = ""
     size_unit: str = ""
+    price: str = ""
+    sheet: str = ""
 
 
 @dataclass
@@ -122,6 +125,8 @@ def _columns(header: list[str]) -> dict[str, int]:
             if h and any(w in h for w in words) and i not in cols.values():
                 if key == "date" and ("last" in h or "납품" in h):
                     continue
+                if key == "price" and ("이벤트" in h or "누적" in h or "event" in h):
+                    continue
                 cols[key] = i
                 break
     return cols
@@ -163,29 +168,63 @@ def read_orders(paths: list[Path], index: OrderIndex | None = None,
                 if not date or not (get("catalog") or get("product")):
                     continue
                 index.add(Order(date, qty, qty_text, get("unit"), get("product"), get("company"),
-                                get("catalog"), get("orderer"), label, get("size"), get("size_unit")))
+                                get("catalog"), get("orderer"), label, get("size"), get("size_unit"),
+                                get("price"), t.name))
     return index
 
 
+ORDER_LIST = "index.json"  # in the cache folder: which files, at which revision
+
+
 def load_order_folder(remote, dest: Path) -> OrderIndex:
-    """Download every spreadsheet of the order-records folder into dest and read it."""
-    import shutil
+    """Read every spreadsheet of the order-records folder. Copies are kept in dest, and
+    only files that are new or changed since are downloaded."""
+    import json
 
     from .gsheet_ops import GSHEET_MIME
     from .sheet_io import SPREADSHEET_SUFFIXES
 
-    if dest.exists():
-        shutil.rmtree(dest)
-    dest.mkdir(parents=True)
-    paths, labels = [], {}
+    dest.mkdir(parents=True, exist_ok=True)
+    had = {d["id"]: d for d in _order_list(dest)}
+    entries = []
     for rf in remote.list_files():
         native = getattr(rf, "mime_type", "") == GSHEET_MIME  # Google Sheet: read as .xlsx export
         if (native or rf.name.lower().endswith(SPREADSHEET_SUFFIXES)) and not rf.name.startswith("~$"):
             path = dest / f"{rf.id}{'.xlsx' if native else Path(rf.name).suffix.lower()}"
-            remote.download(rf.id, path)
-            paths.append(path)
-            labels[path] = rf.name
-    return read_orders(paths, labels=labels)
+            version = getattr(rf, "version", "")
+            if not (version and path.exists() and had.get(rf.id, {}).get("version") == version):
+                remote.download(rf.id, path)
+            entries.append({"id": rf.id, "name": rf.name, "path": path.name, "version": version})
+    keep = {e["path"] for e in entries} | {ORDER_LIST}
+    for p in dest.iterdir():
+        if p.is_file() and p.name not in keep:
+            p.unlink()
+    (dest / ORDER_LIST).write_text(json.dumps(entries, ensure_ascii=False), encoding="utf-8")
+    return _read_order_list(dest, entries)
+
+
+def load_order_cache(dest: Path) -> OrderIndex | None:
+    """The order records as last downloaded (no network), None when there are none."""
+    entries = _order_list(dest)
+    return _read_order_list(dest, entries) if entries else None
+
+
+def order_versions(dest: Path) -> list[tuple]:
+    """What the kept copies are, to tell whether a download changed anything."""
+    return [(d["id"], d["name"], d["version"]) for d in _order_list(dest)]
+
+
+def _order_list(dest: Path) -> list[dict]:
+    import json
+    try:
+        return json.loads((dest / ORDER_LIST).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+
+
+def _read_order_list(dest: Path, entries: list[dict]) -> OrderIndex:
+    paths = [dest / e["path"] for e in entries]
+    return read_orders(paths, labels={dest / e["path"]: e["name"] for e in entries})
 
 
 def is_personal_source(name: str) -> bool:
@@ -199,6 +238,12 @@ def _fmt_qty(qty: float, unit: str) -> str:
 
 
 def apply_orders(project: Project, index: OrderIndex) -> dict[int, int]:
+    """Add the order columns to the inventory (see _apply_orders), indexing once at the end."""
+    with project.bulk_index():
+        return _apply_orders(project, index)
+
+
+def _apply_orders(project: Project, index: OrderIndex) -> dict[int, int]:
     """Add the two computed columns to every '재고 관리' category and fill them.
     Returns matched item counts per category."""
     observer, project.observer = project.observer, None

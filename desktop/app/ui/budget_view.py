@@ -24,7 +24,7 @@ from .alerts import confirm_delete
 from .inset import InsetGroup, inset_title
 from .table_model import NUM_ALIGN, compact_rows
 from .theme import icons, tokens
-from .widgets import InspectorPanel, Segmented
+from .widgets import EmptyState, InspectorPanel, PageHeader, Segmented, StatTile
 
 LEDGER_COLS = ["날짜", "내용", "수입", "지출", "잔액", "메모"]
 LINE_COLS = ["이름", "한글", "이월 (수정 가능)", "Lab fee", "Total", "어떻게 채웠나", "메모"]
@@ -162,22 +162,17 @@ class BudgetPage(QWidget):
         self.round_label = ""
         root = QVBoxLayout(self)
         m = tokens.space("margin")
-        root.setContentsMargins(m, tokens.space("space-2"), m, m)
+        root.setContentsMargins(m, m, m, m)  # the canvas top: PageHeader at the window margin
         root.setSpacing(tokens.space("space-2"))
-        head = QHBoxLayout()
-        t = QLabel("예산")
-        t.setObjectName("pageTitle")
-        head.addWidget(t)
-        self.sub = QLabel()
-        self.sub.setObjectName("muted")
-        head.addWidget(self.sub, 1)
+        self.header = PageHeader("예산")
+        head = self.header.actions
         self.seg = Segmented([("ledger", "장부"), ("rounds", "랩비 회차")])
         self.seg.set_current("ledger")
         self.seg.changed.connect(self.set_view)
-        head.addWidget(self.seg)
+        self.header.add_filter(self.seg)
         self.round_combo = QComboBox()
         self.round_combo.currentIndexChanged.connect(lambda _: self._round_picked())
-        head.addWidget(self.round_combo)
+        self.header.add_filter(self.round_combo)
         self.add_btn = icons.set_icon(QPushButton("거래 추가"), "plus")
         self.add_btn.setObjectName("primary")
         self.add_btn.clicked.connect(self.add_entry)
@@ -186,7 +181,8 @@ class BudgetPage(QWidget):
         self.new_round_btn.setObjectName("primary")
         self.new_round_btn.clicked.connect(self.new_round)
         head.addWidget(self.new_round_btn)
-        root.addLayout(head)
+        root.addWidget(self.header)
+        root.addSpacing(tokens.space("space-1"))
         self.stack = QStackedWidget()
         root.addWidget(self.stack, 1)
         self.stack.addWidget(self._ledger_page())
@@ -206,18 +202,12 @@ class BudgetPage(QWidget):
         w = QWidget()
         lay = QVBoxLayout(w)
         lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(tokens.space("gap-group"))
         kpis = QHBoxLayout()
-        self.k_bal, self.k_in, self.k_out = QLabel(), QLabel(), QLabel()
-        for title, lbl in (("현재 잔액", self.k_bal), ("이번 달 수입", self.k_in), ("이번 달 지출", self.k_out)):
-            card = QFrame()
-            card.setObjectName("card")
-            cl = QVBoxLayout(card)
-            tl = QLabel(title)
-            tl.setObjectName("muted")
-            lbl.setObjectName("kpiValue")
-            cl.addWidget(tl)
-            cl.addWidget(lbl)
-            kpis.addWidget(card)
+        kpis.setSpacing(tokens.space("gap-group"))
+        self.k_bal, self.k_in, self.k_out = StatTile("현재 잔액"), StatTile("이번 달 수입"), StatTile("이번 달 지출")
+        for tile in (self.k_bal, self.k_in, self.k_out):
+            kpis.addWidget(tile)
         lay.addLayout(kpis)
         card = QFrame()
         card.setObjectName("card")
@@ -233,6 +223,10 @@ class BudgetPage(QWidget):
         self.ledger.setContextMenuPolicy(Qt.CustomContextMenu)
         self.ledger.customContextMenuRequested.connect(self._ledger_menu)
         cl.addWidget(self.ledger)
+        self.ledger_empty = EmptyState("wonsign", "거래가 없습니다", "‘거래 추가’로 첫 거래를 적어 보세요.", "거래 추가")
+        self.ledger_empty.button.clicked.connect(self.add_entry)
+        self.ledger_empty.setVisible(False)
+        cl.addWidget(self.ledger_empty, 1)
         lay.addWidget(card, 1)
         return w
 
@@ -255,8 +249,9 @@ class BudgetPage(QWidget):
         self.confirm_btn = QPushButton("확정 · 시트 만들기")
         self.confirm_btn.setObjectName("primary")
         self.confirm_btn.clicked.connect(self._confirm)
-        self.del_round_btn = QPushButton("회차 삭제…")
-        self.del_round_btn.setObjectName("destructive")
+        self.del_round_btn = QPushButton()
+        self.del_round_btn.setObjectName("destructive")  # hig-delete: red squircle, leading
+        icons.set_icon(self.del_round_btn, "trash", "회차 삭제…")
         self.del_round_btn.clicked.connect(self._delete_round)
         for b in (self.del_round_btn, self.reset_btn, self.cancel_btn, self.confirm_btn):
             th.addWidget(b)
@@ -285,7 +280,7 @@ class BudgetPage(QWidget):
             grid.addWidget(wdg, 1, i)
         tl.addLayout(grid)
         self.calc_note = QLabel()
-        self.calc_note.setObjectName("muted")
+        self.calc_note.setObjectName("sectionFooter")
         self.calc_note.setWordWrap(True)
         tl.addWidget(self.calc_note)
         lay.addWidget(top)
@@ -305,7 +300,7 @@ class BudgetPage(QWidget):
         self.lines.customContextMenuRequested.connect(self._line_menu)
         cl.addWidget(self.lines)
         self.empty_round = QLabel("아직 랩비 회차가 없습니다. ‘새 랩비 회차’로 만드세요. 이전 회차가 있으면 납부 상태로 이월을 채웁니다.")
-        self.empty_round.setObjectName("muted")
+        self.empty_round.setObjectName("sectionFooter")
         self.empty_round.setWordWrap(True)
         cl.addWidget(self.empty_round)
         lay.addWidget(card, 1)
@@ -331,11 +326,13 @@ class BudgetPage(QWidget):
 
     def refresh(self) -> None:
         if self.book is None:
-            self.sub.setText("Google Drive 위치 세트를 열면 쓸 수 있습니다")
+            self.header.set_meta("Google Drive 위치 세트를 열면 쓸 수 있습니다")
+            for t in (self.k_bal, self.k_in, self.k_out):
+                t.set(None)
             self.ledger.setRowCount(0)
             self.lines.setRowCount(0)
             return
-        self.sub.setText(f"{B.BUDGET_NAME if not self.book.file_id else '랩비 통장'} · 잔액 ₩ {self.book.balance():,}")
+        self.header.set_meta(f"{B.BUDGET_NAME if not self.book.file_id else '랩비 통장'} · 잔액 ₩ {self.book.balance():,}")
         if self.view == "ledger":
             self._fill_ledger()
         else:
@@ -348,15 +345,18 @@ class BudgetPage(QWidget):
         month = date.today().strftime("%Y.%m")
         inc = sum(e.income or 0 for e in es if e.date.startswith(month))
         out = sum(e.expense or 0 for e in es if e.date.startswith(month))
-        self.k_bal.setText(f"₩ {self.book.balance():,}")
-        self.k_in.setText(f"₩ {inc:,}")
-        self.k_out.setText(f"₩ {out:,}")
+        self.k_bal.set(f"₩ {self.book.balance():,}")
+        self.k_in.set(f"₩ {inc:,}" if es else None)
+        self.k_out.set(f"₩ {out:,}" if es else None)
+        self.ledger.setVisible(bool(es))
+        self.ledger_empty.setVisible(not es)
         for r, e in enumerate(es):
             vals = [e.date, e.desc, _w(e.income), _w(e.expense), _w(e.balance) or "₩ 0", e.memo]
             for c, v in enumerate(vals):
                 it = QTableWidgetItem(v)
                 if c in (2, 3, 4):
                     it.setTextAlignment(NUM_ALIGN)
+                    it.setFont(tokens.tabular(it.font()))
                 if c == 2 and e.income:
                     it.setForeground(tokens.text("green"))
                 self.ledger.setItem(r, c, it)
@@ -447,6 +447,7 @@ class BudgetPage(QWidget):
                 it = QTableWidgetItem(v)
                 if c in (2, 3, 4):
                     it.setTextAlignment(NUM_ALIGN)
+                    it.setFont(tokens.tabular(it.font()))
                 if c not in (0, 1, 2, 6):
                     it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
                 if c == 5 and ln.manual:
@@ -590,3 +591,60 @@ class BudgetPage(QWidget):
         self.book.delete_round(rnd.label)
         self.round_label = ""
         self.refresh()
+
+
+class LabFeeCard(QWidget):
+    """Manager dashboard: the newest 랩비 회차 — Ring (낸 사람 / 전체, 52), '안 낸 사람 n' and the
+    names, then UnitDots lg, one per person (낸 사람 green, 일부 orange, 안 낸 사람 an empty circle)."""
+    open_tab = Signal()
+
+    def __init__(self, parent=None):
+        from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout
+        from .widgets import Card, Ring, UnitDots
+        super().__init__(parent)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        self.card = Card("랩비 회차", "예산 열기")
+        self.card.action.connect(self.open_tab.emit)
+        lay.addWidget(self.card)
+        top = QWidget()
+        h = QHBoxLayout(top)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.setSpacing(tokens.space("space-3"))
+        self.ring = Ring(0, 1, "", diameter=52)
+        h.addWidget(self.ring, 0, Qt.AlignVCenter)
+        text = QVBoxLayout()
+        text.setSpacing(tokens.space("space-1"))
+        self.unpaid = QLabel()
+        self.unpaid.setObjectName("sectionTitle")
+        self.names = QLabel()
+        self.names.setObjectName("muted")
+        self.names.setWordWrap(True)
+        text.addWidget(self.unpaid)
+        text.addWidget(self.names)
+        h.addLayout(text, 1)
+        self.card.add(top)
+        self.dots = UnitDots([], size="lg")
+        self.card.add(self.dots)
+        self.setVisible(False)
+
+    def set_budget(self, book) -> None:
+        state = getattr(book, "state", None) if book is not None else None
+        self.setVisible(book is not None)
+        rnd, stats = B.fee_statuses(state) if state else (None, [])
+        if rnd is None or not stats:
+            self.card.set_title("랩비 회차")
+            self.card.set_empty(True, "아직 랩비 회차가 없습니다", "", "", "wonsign")
+            return
+        self.card.set_empty(False)
+        self.card.set_title(f"랩비 {B.round_month(rnd.label)} 회차")
+        paid = [s for s in stats if s.state == "paid"]
+        left = [s for s in stats if s.state != "paid"]
+        self.ring.set_value(len(paid), len(stats), f"{len(paid)}/{len(stats)}", warning=bool(left))
+        self.unpaid.setText(f"안 낸 사람 {len(left)}" if left else "모두 냈습니다")
+        self.names.setText(", ".join(s.name for s in left) + (f" · {B.won(sum(s.left for s in left))}" if left else ""))
+        self.names.setVisible(bool(left))
+        tok = {"paid": "green", "partial": "orange", "none": None}
+        self.dots.set_items([(tok[s.state], False, False) for s in stats],
+                            f"낸 사람 {len(paid)} · 일부 {sum(1 for s in left if s.paid)} · 안 낸 사람 "
+                            f"{sum(1 for s in left if not s.paid)}")
