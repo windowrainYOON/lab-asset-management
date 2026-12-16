@@ -1,4 +1,5 @@
-"""출퇴근 기록: clock-in (and optional clock-out) times kept in a Google Sheet, read (never written) by the app.
+"""출퇴근 기록: clock-in (and optional clock-out) times kept in a Google Sheet, read by the app;
+managers may fix a cell in the app (the cell gets a note: who, when, the old value).
 
 The sheet ("출퇴근 기록" in the lab folder) has
 
@@ -73,6 +74,10 @@ class Month:
     days: dict[date, dict[str, Any]] = field(default_factory=dict)  # value: clock-in time or text
     outs: dict[date, dict[str, time]] = field(default_factory=dict)  # clock-out (may be the next dawn)
     prev: "Month | None" = None                # the month before, for the late-leave rule on day 1
+    rows: dict[date, int] = field(default_factory=dict)   # sheet row (0-based) of each date
+    cols: dict[str, int] = field(default_factory=dict)    # sheet column (0-based) of each person
+    notes: dict[tuple[date, str], str] = field(default_factory=dict)  # cell notes (app edits)
+    leaves: dict[tuple[date, str], str] = field(default_factory=dict)  # 연차 / 반차 written in the cell
 
     @property
     def year(self) -> int:
@@ -117,6 +122,33 @@ class Book:
 
 
 # ---- reading cells ---------------------------------------------------------------------
+# 휴가 written in the cell itself (2026-12-16): "연차", "오전 반차" or "13:10 오전 반차",
+# "오후 반차" or "08:58–12:00 오후 반차" (the clock-in stays, the clock-out is noon).
+LEAVE_WORDS = {"full": "연차", "am": "오전 반차", "pm": "오후 반차"}
+LEAVE_RE = re.compile(r"\s*(연차|오전\s*반차|오후\s*반차)\s*$")
+PM_OUT = time(12, 0)
+
+
+def split_leave(v: Any) -> tuple[Any, str]:
+    """(the rest of the cell, 'full' | 'am' | 'pm' | '') for a cell that may end with a 휴가 word."""
+    if not isinstance(v, str):
+        return v, ""
+    m = LEAVE_RE.search(v)
+    if not m:
+        return v, ""
+    word = re.sub(r"\s+", "", m.group(1))
+    kind = next(k for k, w in LEAVE_WORDS.items() if w.replace(" ", "") == word)
+    return v[:m.start()].strip() or None, kind
+
+
+def with_leave(clock_in: Any, kind: str) -> str:
+    """The cell for a 휴가 of `kind` on a day whose clock-in (a time, or None) is kept."""
+    if kind == "full" or not isinstance(clock_in, time):
+        return LEAVE_WORDS[kind]
+    t = clock_in.strftime("%H:%M")
+    return f"{t}–{PM_OUT.strftime('%H:%M')} 오후 반차" if kind == "pm" else f"{t} 오전 반차"
+
+
 def parse_time(v: Any) -> time | None:
     if v is None or v == "":
         return None
@@ -213,25 +245,36 @@ def parse_month(key: str, rows: list[list[Any]]) -> Month:
         if name and name != "요일":
             cols.append((c, name))
     m.people = [p for _, p in cols]
-    for r in rows[header_at + 1:]:
+    m.cols = {p: c for c, p in cols}
+    for i, r in enumerate(rows[header_at + 1:], start=header_at + 1):
         if not r:
             continue
         d = parse_date(r[0])
         if d is None:
             continue
-        vals, outs = {}, {}
+        m.rows[d] = i
+        m.days[d] = {}
         for c, p in cols:
-            raw = r[c] if c < len(r) else None
-            v = parse_cell(raw)
-            if v is not None:
-                vals[p] = v
-            o = parse_out(raw) if isinstance(v, time) else None
-            if o is not None:
-                outs[p] = o
-        m.days[d] = vals
-        if outs:
-            m.outs[d] = outs
+            put_cell(m, d, p, r[c] if c < len(r) else None)
     return m
+
+
+def put_cell(m: Month, d: date, person: str, raw: Any) -> None:
+    """One cell into the month: clock-in (or word), clock-out, and a 휴가 word."""
+    rest, kind = split_leave(raw)
+    m.days.setdefault(d, {}).pop(person, None)
+    m.outs.get(d, {}).pop(person, None)
+    m.leaves.pop((d, person), None)
+    v = parse_cell(rest)
+    if v is None and kind:
+        v = LEAVE_WORDS[kind]
+    if v is not None:
+        m.days[d][person] = v
+    o = parse_out(rest) if isinstance(v, time) else None
+    if o is not None:
+        m.outs.setdefault(d, {})[person] = o
+    if kind:
+        m.leaves[(d, person)] = kind
 
 
 def read_book(path: Path) -> Book:
@@ -246,7 +289,15 @@ def read_book(path: Path) -> Book:
             book.settings = parse_settings(rows)
             book.has_settings_tab = True
         elif MONTH_RE.match(title):
-            book.months[title] = parse_month(title, rows)
+            m = book.months[title] = parse_month(title, rows)
+            # iter_rows starts at the first used row/column: make them sheet positions
+            m.rows = {d: i + ws.min_row - 1 for d, i in m.rows.items()}
+            m.cols = {p: c + ws.min_column - 1 for p, c in m.cols.items()}
+            for d, i in m.rows.items():  # notes (Google Sheets exports them as comments)
+                for p, c in m.cols.items():
+                    cm = ws.cell(row=i + 1, column=c + 1).comment
+                    if cm is not None and cm.text:
+                        m.notes[(d, p)] = cm.text.strip()
     for key, m in book.months.items():
         first = date(m.year, m.month, 1) - timedelta(days=1)
         m.prev = book.months.get(month_key(first))
@@ -312,7 +363,7 @@ def status(value: Any, settings: AttendanceSettings, excused: bool = False, leav
 def day_status(m: Month, d: date, person: str, settings: AttendanceSettings, leaves: dict | None = None) -> str:
     v = m.get(d, person)
     late = isinstance(v, time) and settings.is_late(v)
-    leave = (leaves or {}).get((d, person), "")
+    leave = (m.leaves.get((d, person)) if d.month == m.month else "") or (leaves or {}).get((d, person), "")
     return status(v, settings, late and late_leave(m, d - timedelta(days=1), person, settings), leave)
 
 
@@ -627,17 +678,32 @@ def settings_requests(meta: dict, settings: AttendanceSettings) -> list[dict]:
 
 class AttendanceStore:
     """The 출퇴근 기록 sheet for the app: read on open and whenever its Drive revision
-    moves (every sync); settings are written straight to its 설정 tab."""
+    moves (every sync); settings are written straight to its 설정 tab.
+    Cell fixes and 휴가 (2026-12-16) show at once, wait in attendance.pending.json, and go up
+    with the next sync (2 min). When the web app wrote the same cell meanwhile, the later
+    change wins (the web app's time is the last clock time in its cell)."""
 
     def __init__(self, remote, cache_dir: Path, file_id: str = ""):
         self.remote = remote
         self.path = Path(cache_dir) / "attendance.xlsx"
+        self.pending_path = Path(cache_dir) / "attendance.pending.json"
         self.file_id = file_id
         self.rev = ""
-        self.book = Book()
+        self.book = Book()      # the sheet with the waiting changes on top (what the screens show)
+        self.base = Book()      # the sheet as last read
         self.error = ""
+        self.dropped: list[str] = []   # waiting changes the web app's later write replaced
+        self.pending: list[dict] = self._read_pending()
         from .synced_file import StartCopy
         self.start = StartCopy(self.path)
+
+    # ---- reading ----
+    def _read(self, path: Path) -> None:
+        self.base, self.book = read_book(path), read_book(path)
+        for e in self.pending:
+            m = self.book.month(e["key"])
+            if m is not None:
+                put_cell(m, date.fromisoformat(e["day"]), e["person"], e["text"] or None)
 
     def load_cached(self) -> bool:
         """The sheet as of the last sync, without the network. False when not kept."""
@@ -645,7 +711,8 @@ class AttendanceStore:
         if not rev:
             return False
         try:
-            self.book, self.rev = read_book(self.start.path), rev
+            self._read(self.start.path)
+            self.rev = rev
         except Exception:  # noqa: BLE001  damaged copy: read from Drive instead
             self.start.drop()
             return False
@@ -657,30 +724,147 @@ class AttendanceStore:
         rev = self.remote.revision(self.file_id)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.remote.download(self.file_id, self.path)
-        self.book, self.rev = read_book(self.path), rev
+        self._read(self.path)
+        self.rev = rev
         self.start.keep(self.path, self.file_id, rev)
         return self.book
 
-    # board protocol (FolderSession syncs every board)
+    # ---- waiting changes ----
+    def _read_pending(self) -> list[dict]:
+        import json
+        try:
+            return list(json.loads(self.pending_path.read_text(encoding="utf-8")))
+        except (OSError, ValueError):
+            return []
+
+    def _write_pending(self) -> None:
+        import json
+        if not self.pending:
+            self.pending_path.unlink(missing_ok=True)
+            return
+        self.pending_path.parent.mkdir(parents=True, exist_ok=True)
+        self.pending_path.write_text(json.dumps(self.pending, ensure_ascii=False, indent=1), encoding="utf-8")
+
+    def is_pending(self, d: date, person: str) -> bool:
+        return any(e["day"] == d.isoformat() and e["person"] == person for e in self.pending)
+
+    def save_cell(self, key: str, d: date, person: str, text: str, editor: str,
+                  now: datetime | None = None) -> None:
+        self.save_cells([(key, d, person, text)], editor, now)
+
+    def save_cells(self, cells: list[tuple[str, date, str, str]], editor: str,
+                   now: datetime | None = None) -> None:
+        """[(month key, day, person, text)]: shown at once, sent with the next sync."""
+        if not self.file_id:
+            raise RuntimeError("출퇴근 기록 시트가 아직 없습니다.")
+        for key, d, person, _t in cells:
+            m = self.book.month(key)
+            if m is None or d not in m.rows or person not in m.cols:
+                raise RuntimeError(f"시트에서 {person} · {d:%m/%d} 칸을 찾지 못했습니다 ({key} 탭).")
+        at = (now or datetime.now()).isoformat(timespec="seconds")
+        for key, d, person, text in cells:
+            old = next((e for e in self.pending if e["day"] == d.isoformat() and e["person"] == person), None)
+            if old is not None:
+                old.update(text=text, at=at, editor=editor)
+            else:
+                mb = self.base.month(key)
+                self.pending.append({"key": key, "day": d.isoformat(), "person": person, "text": text,
+                                     "at": at, "editor": editor,   # base: the sheet's value when changed
+                                     "base": shown_text(mb, d, person) if mb is not None else ""})
+            put_cell(self.book.month(key), d, person, text or None)
+        self._write_pending()
+
+    # ---- board protocol (FolderSession syncs every board) ----
     def dirty(self) -> bool:
-        return False
+        return bool(self.pending)
 
     def sync(self) -> bool:
         if not self.file_id or self.remote is None:
             return False
-        if self.remote.revision(self.file_id) == self.rev:
-            return False
-        self.load()
-        return True
+        changed = False
+        if self.remote.revision(self.file_id) != self.rev:
+            self.load()
+            changed = True
+        if self.pending:
+            self._push()
+            changed = True
+        return changed
 
-    def save_settings(self, settings: AttendanceSettings) -> None:
-        if not self.file_id:
-            raise RuntimeError("출퇴근 기록 시트가 아직 없습니다.")
-        reqs = settings_requests(self.remote.sheet_meta(self.file_id), settings)
-        self.remote.sheet_batch(self.file_id, reqs)
-        self.book.settings = settings
-        self.book.has_settings_tab = True
-        self.rev = self.remote.revision(self.file_id)
+    def _push(self) -> None:
+        """Send the waiting changes, each with a note; a later web-app write to the same cell wins.
+        The changes are compared with the sheet as read in this sync (`base`)."""
+        meta = self.remote.sheet_meta(self.file_id)
+        reqs, sent = [], []
+        for e in self.pending:
+            key, d, person = e["key"], date.fromisoformat(e["day"]), e["person"]
+            m = self.base.month(key)
+            if key not in meta or m is None or d not in m.rows or person not in m.cols:
+                self.dropped.append(f"{person} · {d:%m/%d}: 시트에서 칸을 찾지 못해 올리지 못했습니다")
+                continue
+            now_text = shown_text(m, d, person)
+            web = written_at(now_text, d)
+            at = datetime.fromisoformat(e["at"])
+            if now_text != e.get("base", now_text) and web is not None and web > at:
+                self.dropped.append(f"{person} · {d:%m/%d}: 웹앱의 더 나중 기록({now_text})을 남겼습니다")
+                continue
+            note = edit_note(e["editor"], at, now_text, m.notes.get((d, person), ""))
+            cell = {"userEnteredValue": {"stringValue": e["text"]}} if e["text"] else {}
+            cell["note"] = note
+            reqs.append({"updateCells": {
+                "start": {"sheetId": meta[key].sheet_id, "rowIndex": m.rows[d], "columnIndex": m.cols[person]},
+                "rows": [{"values": [cell]}], "fields": "userEnteredValue,note"}})
+            sent.append((e, note))
+        if reqs:
+            self.remote.sheet_batch(self.file_id, reqs)
+        done = {id(e): note for e, note in sent}
+        for e in self.pending:
+            key, d, person = e["key"], date.fromisoformat(e["day"]), e["person"]
+            mb, mv = self.base.month(key), self.book.month(key)
+            if mb is None or mv is None:
+                continue
+            if id(e) in done:   # sent: the sheet now holds it
+                put_cell(mb, d, person, e["text"] or None)
+                mb.notes[(d, person)] = mv.notes[(d, person)] = done[id(e)]
+            else:               # not sent: show the sheet's value again
+                put_cell(mv, d, person, shown_text(mb, d, person) or None)
+        self.pending = []
+        self._write_pending()
+        if reqs:
+            self.rev = self.remote.revision(self.file_id)
+
+def cell_text(clock_in: time | None, clock_out: time | None = None, word: str = "") -> str:
+    """What a 출퇴근 cell holds, the way the web app writes it: "09:02", "09:02–19:10", "휴가", ""."""
+    if clock_in is None:
+        return word.strip()
+    t = clock_in.strftime("%H:%M")
+    return f"{t}–{clock_out.strftime('%H:%M')}" if clock_out is not None else t
+
+
+def shown_text(m: Month, d: date, person: str) -> str:
+    """The cell as the sheet holds it (with its 휴가 word)."""
+    v, kind = m.get(d, person), m.leaves.get((d, person), "")
+    if not isinstance(v, time):
+        return str(v or "")
+    text = cell_text(v, m.outs.get(d, {}).get(person))
+    return f"{text} {LEAVE_WORDS[kind]}" if kind else text
+
+
+def written_at(text: str, d: date) -> datetime | None:
+    """When the web app wrote a cell: its last clock time on that day (a clock-out before the
+    clock-in is the next dawn; 오후 반차's 12:00 is not a tap). None for words."""
+    rest, kind = split_leave(text)
+    t_in, t_out = parse_time(rest), parse_out(rest)
+    if t_in is None:
+        return None
+    if t_out is not None and not (kind == "pm" and t_out == PM_OUT):
+        return datetime.combine(d + timedelta(days=1) if t_out < t_in else d, t_out)
+    return datetime.combine(d, t_in)
+
+
+def edit_note(editor: str, when: datetime, old: str, before: str = "") -> str:
+    """The note left on a cell the app changed; older notes stay below."""
+    line = f"{editor or '앱'}이(가) {when:%Y-%m-%d %H:%M}에 고침 · 이전 값 {old or '비어 있음'}"
+    return line + ("\n" + before if before else "")
 
 
 def create_sheet(client, folder_id: str, people: list[str], months: list[str], tmp_dir: Path):

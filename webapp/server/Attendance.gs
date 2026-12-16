@@ -6,6 +6,8 @@
  * Clock-out is optional; it only matters for the late-leave rule: leaving at or after 늦은 퇴근 기준
  * (03:00) the next morning means the next day's clock-in is not counted late, when both days are
  * 근무 요일. Same rules as the desktop app (app/core/attendance.py).
+ * 휴가 is written in the cell itself (2026-12-16): '연차'; '오전 반차' or '13:10 오전 반차' (counted
+ * present, never late); '오후 반차' or '08:58–12:00 오후 반차' (the clock-in stays, the clock-out is noon).
  */
 
 var WEEK_ORDER_ = '월화수목금토일';      // Monday first, like the desktop app
@@ -35,6 +37,26 @@ function attSettings_(book) {
   return s;
 }
 
+var LEAVE_WORDS_ = { full: '연차', am: '오전 반차', pm: '오후 반차' };
+var PM_OUT_ = '12:00';
+
+/** A cell that may end with a 휴가 word → {kind: 'full'|'am'|'pm'|'', rest}. */
+function leaveOf_(v) {
+  var s = String(v == null ? '' : v).trim();
+  var m = s.match(/\s*(연차|오전\s*반차|오후\s*반차)\s*$/);
+  if (!m) return { kind: '', rest: s };
+  var w = m[1].replace(/\s+/g, '');
+  var kind = w === '연차' ? 'full' : w === '오전반차' ? 'am' : 'pm';
+  return { kind: kind, rest: s.slice(0, m.index).trim() };
+}
+function leaveKind_(v) { return leaveOf_(v).kind; }
+
+/** The cell for a 휴가 of kind on a day whose clock-in (may be '') is kept. */
+function withLeave_(inTime, kind) {
+  if (kind === 'full' || !inTime) return LEAVE_WORDS_[kind];
+  return kind === 'pm' ? inTime + SPAN_SEP_ + PM_OUT_ + ' ' + LEAVE_WORDS_.pm : inTime + ' ' + LEAVE_WORDS_.am;
+}
+
 /** '9:02', '09:02', '9시 2분', '09:02:00', '오전 9:02:00' → '09:02' (else null). */
 function parseHm_(v) {
   var s = String(v || '');
@@ -48,7 +70,7 @@ function parseHm_(v) {
 
 /** A time cell → {in, out} ('09:02' / '09:02–19:10' / '9:02 ~ 3:40' …); a word → null. */
 function parseSpan_(v) {
-  var s = String(v == null ? '' : v).trim();
+  var s = leaveOf_(v).rest;   // the 휴가 word (오전/오후 반차) is not a time of day
   if (!s) return null;
   var m = s.match(/^(.+?)\s*[–~\-]\s*(.+)$/);
   if (m && /\d\s*[:시]\s*\d/.test(m[1]) && parseHm_(m[1]) && parseHm_(m[2]) && s.length <= 25) {
@@ -60,10 +82,15 @@ function parseSpan_(v) {
 
 /** Cell as stored by the web app: '09:02', '09:02–19:10', or the word as it is. */
 function normCell_(v) {
-  var sp = parseSpan_(v);
-  if (!sp) return String(v == null ? '' : v).trim();
-  return sp.out ? sp['in'] + SPAN_SEP_ + sp.out : sp['in'];
+  var lv = leaveOf_(v), sp = parseSpan_(v);
+  if (!sp) return lv.kind && !lv.rest ? LEAVE_WORDS_[lv.kind] : String(v == null ? '' : v).trim();
+  var t = sp.out ? sp['in'] + SPAN_SEP_ + sp.out : sp['in'];
+  return lv.kind ? t + ' ' + LEAVE_WORDS_[lv.kind] : t;
 }
+/** A cell holding only 오전 / 오후 반차 (no time yet): a tap still records the clock-in. */
+function halfOnly_(v) { var lv = leaveOf_(v); return (lv.kind === 'am' || lv.kind === 'pm') && !lv.rest; }
+/** '' or ' 오전 반차' / ' 오후 반차' to keep on a cell the tap rewrites. */
+function halfSuffix_(v) { var k = leaveKind_(v); return k === 'am' || k === 'pm' ? ' ' + LEAVE_WORDS_[k] : ''; }
 function inOf_(v) { var sp = parseSpan_(v); return sp ? sp['in'] : ''; }
 function outOf_(v) { var sp = parseSpan_(v); return sp ? sp.out : ''; }
 
@@ -205,7 +232,7 @@ function tapPlan_(t, today, yesterday, s) {
   if (tm < hmMin_(s.cutoff) && inY) {
     return { kind: !today && tm >= st - s.window ? 'in' : 'out_y', choices: ['out_y', 'in'] };
   }
-  if (!today) return { kind: 'in', choices: [] };
+  if (!today || halfOnly_(today)) return { kind: 'in', choices: [] };
   if (!inD) return { kind: 'text', choices: [] };
   if (tm <= st + s.window) return { kind: 'already', choices: [] };
   return { kind: 'out', choices: ['in', 'out'] };
@@ -216,23 +243,24 @@ function tapApply_(ctx, kind) {
   var s = ctx.settings, t = ctx.t, d = ctx.today, y = ctx.yesterday, who = ctx.member.name;
   var r = { kind: kind, time: t, day: d.ymd, inTime: '', outTime: '', late: '', lateLeave: false, text: '' };
   if (kind === 'in') {
-    if (d.value && !inOf_(d.value)) { kind = r.kind = 'text'; }
+    if (d.value && !inOf_(d.value) && !halfOnly_(d.value)) { kind = r.kind = 'text'; }
     else if (inOf_(d.value)) { kind = r.kind = 'already'; }
   }
   if (kind === 'in') {
-    setSlot_(d, t);
+    var half = leaveKind_(d.value);
+    setSlot_(d, half === 'am' || half === 'pm' ? withLeave_(t, half) : t);
     audit_(who, ctx.device, '출근', '출퇴근 기록', d.ymd, null, { time: t });
     r.result = '기록';
     r.late = lateState_(t, y.value, y.ymd, s);
     r.message = t + ' 출근' + (r.late === 'late' ? ' (지각)' : r.late === 'excused' ? ' (늦은 퇴근 다음날이라 지각 아님)' : ' 기록됨');
   } else if (kind === 'out') {
-    var before = d.value, nv = inOf_(d.value) + SPAN_SEP_ + t;
+    var before = d.value, nv = inOf_(d.value) + SPAN_SEP_ + t + halfSuffix_(d.value);
     setSlot_(d, nv);
     audit_(who, ctx.device, '퇴근', '출퇴근 기록', d.ymd, { value: before }, { value: nv });
     r.result = '기록'; r.inTime = inOf_(nv); r.outTime = t;
     r.message = t + ' 퇴근 기록됨';
   } else if (kind === 'out_y') {
-    var yb = y.value, yv = inOf_(y.value) + SPAN_SEP_ + t;
+    var yb = y.value, yv = inOf_(y.value) + SPAN_SEP_ + t + halfSuffix_(y.value);
     setSlot_(y, yv);
     audit_(who, ctx.device, '퇴근(전날)', '출퇴근 기록', y.ymd, { value: yb }, { value: yv });
     r.result = '기록'; r.day = y.ymd; r.inTime = inOf_(yv); r.outTime = t;
@@ -424,14 +452,17 @@ function monthCells_(book, ym, month) {
 }
 
 function personStats_(cellOf, ym, name, s, off, today) {
-  var st = { workdays: 0, present: 0, late: 0, ontime: 0, excused: 0, lateLeave: 0, avg: '' };
+  var st = { workdays: 0, present: 0, late: 0, ontime: 0, excused: 0, lateLeave: 0, leave: 0, halfday: 0, avg: '' };
   var mins = [];
   monthDates_(ym).forEach(function (d) {
     var v = cellOf(d, name);
     if (lateLeave_(v, d, s)) st.lateLeave++;
     if (d > today || !dayCounts_(d, s, off).work) return;
+    var lk = leaveKind_(v);
+    if (lk === 'full') { st.leave++; return; }          // 연차: not a workday, not an absence
     st.workdays++;
     var t = inOf_(v);
+    if (lk === 'am') { st.present++; st.halfday++; st.ontime++; return; }   // 오전 반차: present, never late
     if (t) {
       st.present++;
       mins.push(hmMin_(t));
@@ -467,7 +498,9 @@ function attendanceMonth_(body, member) {
         var info = dayCounts_(d, s, off);
         var late = {};
         people.forEach(function (n) {
-          var ls = lateState_(inOf_(cellOf(d, n)), cellOf(addDays_(d, -1), n), addDays_(d, -1), s);
+          var lk = leaveKind_(cellOf(d, n));
+          var ls = lk === 'am' || lk === 'full' ? '' :
+            lateState_(inOf_(cellOf(d, n)), cellOf(addDays_(d, -1), n), addDays_(d, -1), s);
           if (ls) late[n] = ls;
         });
         return { date: d, dow: weekday_(d), work: info.work, reason: info.reason || '', kind: info.kind || '',

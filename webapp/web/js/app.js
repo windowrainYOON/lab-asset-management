@@ -2114,7 +2114,7 @@
       return false;
     }, '주문 요청하기');
   }
-  // ---------- 휴가 넣기 (2026-12-10): an all-day 휴가 event in the lab calendar, the same as the desktop app ----------
+  // ---------- 휴가 넣기: written in my cell of the 출퇴근 기록 sheet (2026-12-16), the same as the desktop app ----------
   function leaveSheet() {
     var t = todayYmd();
     var kind = 'full';
@@ -2125,15 +2125,14 @@
       kind = k; seg.mark(k); toRow.style.display = k === 'full' ? '' : 'none';
     });
     from.addEventListener('change', function () { if (to.value < from.value) to.value = from.value; });
-    var memo = el('input.hig-input', { maxlength: 200, placeholder: '선택' });
     var mineBox = el('div', spinner());
     var form = el('form.hig-form.regf', { onsubmit: function (ev) { ev.preventDefault(); } },
-      el('div.m', seg), formRow('시작하는 날', from), toRow, formRow('메모', memo), sectionHeader('다가오는 내 휴가'), mineBox,
-      footnote('연구실 캘린더에 내 휴가로 들어가요. 데스크톱 앱 일정·출퇴근 기록에도 같이 보여요.'));
+      el('div.m', seg), formRow('시작하는 날', from), toRow, sectionHeader('다가오는 내 휴가'), mineBox,
+      footnote('출퇴근 기록의 내 칸에 들어가요. 연차는 근무일에만, 그날 출근 기록은 그대로 두고 오후 반차는 퇴근을 12:00으로 써요.'));
     var sh = sheet('휴가 넣기', form, function () {
-      return write('leave.create', { from: from.value, to: kind === 'full' ? to.value : from.value, kind: kind, memo: memo.value.trim() }).then(function (r) {
+      return write('leave.create', { from: from.value, to: kind === 'full' ? to.value : from.value, kind: kind }).then(function (r) {
         toast(r.title + ' · ' + (r.from === r.to ? md(r.from) : dutyRange(r.from, r.to)) + ' 넣었어요');
-        dropSaved(['home', 'schedule.']);
+        dropSaved(['home', 'attendance.']);
         refresh('quiet');
       });
     }, '넣기');
@@ -2141,10 +2140,10 @@
       mineBox.replaceChildren(r.leaves.length ? list(r.leaves.map(function (l) {
         return row({ title: l.title, sub: l.from === l.to ? shortDay(l.from) : rangeText(l.from, l.to), rich: false,
           trail: smallButton('지우기', 'gray', function (btn) {
-            ask(l.title + ' 지울까요?', (l.from === l.to ? shortDay(l.from) : rangeText(l.from, l.to)) + ' · 연구실 캘린더에서 빠져요.', '지우기', true).then(function (yes) {
+            ask(l.title + ' 지울까요?', (l.from === l.to ? shortDay(l.from) : rangeText(l.from, l.to)) + ' · 출퇴근 기록에서 빠져요. 출근 기록은 남아요.', '지우기', true).then(function (yes) {
               if (!yes) return;
               btn.disabled = true;
-              write('leave.cancel', { id: l.id }).then(function () { toast('지웠어요'); sh.close(); dropSaved(['home', 'schedule.']); refresh('quiet'); },
+              write('leave.cancel', { id: l.id }).then(function () { toast('지웠어요'); sh.close(); dropSaved(['home', 'attendance.']); refresh('quiet'); },
                 function (e) { btn.disabled = false; failed(e); });
             });
           }) });
