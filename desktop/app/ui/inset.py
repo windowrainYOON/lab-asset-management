@@ -52,7 +52,12 @@ class InsetGroup(QFrame):
         h = QHBoxLayout(row)
         h.setContentsMargins(0, 0, 0, 0)
         h.setSpacing(tokens.space("gap-tight"))
-        lab = label if isinstance(label, QLabel) else QLabel(label)
+        if expand and widgets and widgets[0].property("inset"):
+            # a borderless inset field keeps space-1 padding at rest and while typing, so its box
+            # starts space-1 before the text: the text stays put when the typing fill shows
+            # (design system TextField 「안쪽 여백」)
+            h.setSpacing(tokens.space("gap-tight") - tokens.space("space-1"))
+        lab = label if isinstance(label, QWidget) else QLabel(label)
         if expand:
             # one label column per group; a group of short labels (시작 / 종료) keeps them narrow
             lab.setFixedWidth(lab.sizeHint().width() if fit_label else 2 * tokens.space("control-md"))
@@ -73,6 +78,21 @@ class InsetGroup(QFrame):
                     w.setFixedWidth(tokens.space("settings-control"))
                 h.addWidget(w, 0, Qt.AlignRight | Qt.AlignVCenter)
         row.label = lab
+        self._lay.addWidget(row)
+        self.rows.append(row)
+        return row
+
+    def add_widget(self, widget: QWidget, tall: bool = False) -> QFrame:
+        """A row holding one free widget (a title line, a chip list, a memo); tall rows grow
+        with their content instead of keeping the 40 row height."""
+        row = QFrame()
+        row.setObjectName("insetRow")
+        row.setProperty("sep", bool(self.rows))
+        row.setProperty("tall", tall)
+        h = QHBoxLayout(row)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.addWidget(widget)
+        row.label = None
         self._lay.addWidget(row)
         self.rows.append(row)
         return row

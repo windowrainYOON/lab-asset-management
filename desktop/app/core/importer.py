@@ -50,8 +50,9 @@ class Table:
     def rows(self) -> list[list[str]]:
         """Data rows below the header as text, dropping empty rows."""
         out: list[list[str]] = []
+        width = self.width  # measured once: it reads every row
         for raw in self.raw[self.header_row + 1:]:
-            cells = [clean_text(raw[i] if i < len(raw) else None) for i in range(self.width)]
+            cells = [clean_text(raw[i] if i < len(raw) else None) for i in range(width)]
             if any(c in self.stop_markers for c in cells if c):
                 break
             if any(cells):
@@ -187,7 +188,8 @@ def guess_role(header: str) -> str:
     if any(k in h for k in _CAT_NAMES):
         return "catalog"
     if any(k in h for k in _LOC_NAMES):
-        return "location"
+        # 'Location (Lab stock No.)' holds stock numbers, not places
+        return "" if any(w in h for w in ("no.", "no)", "번호", "number")) else "location"
     if any(k in h for k in _OWNER_NAMES):
         return "owner"
     return ""

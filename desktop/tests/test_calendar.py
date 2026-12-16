@@ -41,8 +41,11 @@ def test_overlapping_events_share_the_column(app):
     g.set_days([d])
     g.set_events([a, b, c], None)
     r = {blk.ev.id: blk.rect for blk in g.blocks}
-    assert r["a"].width() == pytest.approx(r["b"].width()) and r["a"].right() <= r["b"].left()
-    assert r["c"].width() > r["a"].width()  # alone again: full width
+    # Calendar.app cascade: the later event is indented 30 % and laid over the earlier one
+    assert r["b"].left() > r["a"].left() and r["b"].right() == pytest.approx(r["a"].right())
+    assert r["b"].left() - r["a"].left() == pytest.approx(g._col_w() * 0.3)
+    assert [blk.layer for blk in g.blocks if blk.ev.id in "ab"] == [0, 1]
+    assert r["c"].width() == pytest.approx(r["a"].width())  # alone again: full width
     assert r["a"].top() == pytest.approx(g.y_of(datetime(2026, 4, 1, 9)) + 1)
 
 

@@ -1,17 +1,18 @@
-"""Main dashboard, one tab per category type (a segmented switch in the page header):
+"""Main dashboard: the briefing (공용 only), then this scope's 자산 관리 area (AssetsPage, embedded).
 
-- 재고 관리 (managed): 충분/부족/소진 against a threshold, with a reorder list.
-- 재고 현황 (status): 보유/없음 only, with a list of what the lab doesn't have.
-
-Both lists have a checkbox per row, so the ticked items go into the order cart at once.
+Until 2026-12-08 chips switched between 재고 관리 (managed), 재고 현황 (status) and 자산 관리.
+Only 자산 관리 is shown now; KindSection and its helpers are kept so the old areas can be
+brought back, and an old saved ``dashboard_kind`` setting is ignored.
 """
 from __future__ import annotations
+
+from datetime import date
 
 from PySide6.QtCharts import (
     QBarCategoryAxis, QBarSet, QChart, QChartView, QHorizontalStackedBarSeries, QLegend, QPieSeries,
     QValueAxis,
 )
-from PySide6.QtCore import QMargins, Qt, Signal
+from PySide6.QtCore import QMargins, QPoint, Qt, QTimer, Signal
 from PySide6.QtGui import QFont, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView, QButtonGroup, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QHeaderView,
@@ -19,7 +20,9 @@ from PySide6.QtWidgets import (
     QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
+from ..core import people
 from ..core import settings as app_settings
+from ..core.nav_tabs import ASSETS_LABEL
 from ..core.models import CATEGORY_KINDS, KIND_DESCRIPTIONS, SCOPE_LABELS, SCOPES, state_label
 from ..core.project import Project
 from ..core.services.inventory import Report, build_report
@@ -31,11 +34,13 @@ def hidden_categories(project) -> set[int]:
     hidden = nav_tabs.hidden_tabs()
     return {t.category_id for sec in nav_tabs.all_sections(project) for t in sec.tabs
             if t.key in hidden and t.category_id}
+from .assets_view import AssetsPage
 from .table_model import STATE_COLORS, compact_rows, numeric_cell, state_dot
 from .theme import icons, tokens
-from .widgets import Segmented
+from .widgets import Card, ListView, PageHeader, Segmented, StatTile
 
-KIND_KEY = "dashboard_kind"  # the tab the user had open, kept in the local settings
+KIND_KEY = "dashboard_kind"  # the chip the user had open, kept in the local settings (personal: + _personal)
+AREAS = {**CATEGORY_KINDS, "assets": ASSETS_LABEL}
 
 HISTORY_LABELS = {"value": "수정", "item": "상태", "item_add": "추가", "item_delete": "삭제",
                   "import": "가져오기", "category_add": "카테고리"}
@@ -59,6 +64,24 @@ def _card() -> QFrame:
     return f
 
 
+def _when(ts: str) -> str:
+    """'오늘 15:20', '어제 09:10' or '11/28 15:20' (end of a history row, tabular)."""
+    from datetime import date, timedelta
+    ts = (ts or "").replace("T", " ")
+    day, _, clock = ts.partition(" ")
+    clock = clock[:5]
+    try:
+        d = date.fromisoformat(day[:10])
+    except ValueError:
+        return ts[:16]
+    today = date.today()
+    if d == today:
+        return f"오늘 {clock}"
+    if d == today - timedelta(days=1):
+        return f"어제 {clock}"
+    return f"{d.month}/{d.day} {clock}" if d.year == today.year else f"{d.isoformat()} {clock}"
+
+
 def _counts(summary, kind: str) -> dict[str, int]:
     c = dict(summary.counts)
     if kind == "status":
@@ -66,35 +89,8 @@ def _counts(summary, kind: str) -> dict[str, int]:
     return c
 
 
-class KpiCard(QFrame):
-    def __init__(self, title: str, state: str | None = None):
-        super().__init__()
-        self.setObjectName("card")
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(*[tokens.space("card-pad")] * 4)  # card padding space-4
-        self.title = QLabel(title)
-        self.title.setObjectName("muted")
-        self.value = QLabel("0")
-        self.value.setObjectName("kpiValue")
-        self.value.setFont(tokens.tabular(self.value.font()))
-        head = QHBoxLayout()
-        head.setSpacing(tokens.space("gap-tight"))
-        self.state = state
-        self.dot = QLabel()
-        if state:  # StatusIndicator --plain: the color sits in the dot, the number stays `label`
-            head.addWidget(self.dot)
-        self.sub = QLabel("")
-        self.sub.setObjectName("muted")
-        head.addWidget(self.title, 1)
-        lay.addLayout(head)
-        lay.addWidget(self.value)
-        lay.addWidget(self.sub)
-
-    def set(self, value: str, sub: str = "") -> None:
-        if self.state:  # redrawn each refresh, so it follows the theme
-            self.dot.setPixmap(state_dot(self.state).pixmap(tokens.space("icon-sm")))
-        self.value.setText(value)
-        self.sub.setText(sub)
+class KpiCard(StatTile):
+    """The dashboard's numbers are StatTiles (Card 수치), the same tile as 출퇴근 기록's."""
 
 
 class CategoryCard(QFrame):
@@ -279,8 +275,11 @@ class KindSection(QWidget):
             headers = ["", "상태", "이름", "카테고리", "그룹", "위치"]
         self.table = QTableWidget(0, len(headers))
         self.table.setHorizontalHeaderLabels(headers)
-        self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
-        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Fixed)
+        hh = self.table.horizontalHeader()
+        for c in range(1, len(headers)):
+            hh.setSectionResizeMode(c, QHeaderView.ResizeToContents)
+        hh.setSectionResizeMode(2, QHeaderView.Stretch)  # 이름 takes what is left
+        hh.setSectionResizeMode(0, QHeaderView.Fixed)
         self.table.horizontalHeader().resizeSection(0, tokens.space("check-size") + 2 * tokens.space("row-pad"))
         self.table.verticalHeader().setVisible(False)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
@@ -498,13 +497,22 @@ class DashboardPage(QWidget):
     open_category = Signal(int)
     open_item = Signal(int, int)  # category id, item id
     add_to_cart = Signal(list)    # item ids
+    add_category_requested = Signal()
+    open_target = Signal(object)  # a timeline bar or heat cell (core/dash_data targets)
 
     TITLES = {"common": "공용 대시보드", "personal": "개인 품목 대시보드", None: "대시보드"}
 
-    def __init__(self, project: Project, parent=None, scope: str | None = None, work=None):
+    def __init__(self, project: Project, parent=None, scope: str | None = None, work=None,
+                 briefing: bool = True):
         super().__init__(parent)
         self.project = project
         self.scope: str | None = scope
+        self.work = work
+        # 공용 자산 관리 (sidebar, 2026-12-09): the common dashboard's 자산 관리 area alone, no briefing
+        self.briefing = briefing and scope != "personal"
+        self.events: list = []
+        self._events_day: date | None = None
+        self._loader = None
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -512,6 +520,7 @@ class DashboardPage(QWidget):
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.NoFrame)
         outer.addWidget(scroll)
+        self.scroll = scroll
         body = QWidget()
         body.setObjectName("pageBody")
         scroll.setWidget(body)
@@ -519,15 +528,10 @@ class DashboardPage(QWidget):
         root.setContentsMargins(*[tokens.space("margin")] * 4)  # window margin 20
         root.setSpacing(tokens.space("gap-section"))  # 24 between sections
 
-        head = QHBoxLayout()
-        title = QLabel(self.TITLES.get(scope, "대시보드"))
-        title.setObjectName("pageTitle")
-        head.addWidget(title)
-        head.addSpacing(tokens.space("gap-group"))
-        sub_title = QLabel({"common": "Common Asset의 모든 파일", "personal": "Personal Asset의 모든 파일"}
-                           .get(scope, ""))
-        sub_title.setObjectName("muted")
-        head.addWidget(sub_title)
+        self.header = PageHeader(self.TITLES.get(scope, "대시보드") if self.briefing or scope != "common"
+                                 else "공용 자산 관리",
+                                 {"common": "Common Asset의 모든 파일", "personal": "Personal Asset의 모든 파일"}
+                                 .get(scope, "") if self.briefing or scope != "common" else "Common Asset의 재고 파일")
         self.scope_group = QButtonGroup(self)
         if scope is None:  # the old all-in-one dashboard keeps its scope switch
             for key, label in [(None, "전체")] + SCOPES:
@@ -536,26 +540,11 @@ class DashboardPage(QWidget):
                 b.setObjectName("segment")
                 b.setProperty("scope", key)
                 self.scope_group.addButton(b)
-                head.addWidget(b)
+                self.header.add_filter(b)
                 if key is None:
                     b.setChecked(True)
             self.scope_group.buttonClicked.connect(self._scope_clicked)
-        head.addStretch(1)
-        # one tab per category type: a view switch of this page (components/SegmentedControl)
-        self.kind = app_settings.load_settings().get(KIND_KEY, "managed")
-        if self.kind not in CATEGORY_KINDS:
-            self.kind = "managed"
-        self.kind_switch = Segmented(list(CATEGORY_KINDS.items()))
-        self.kind_switch.set_current(self.kind)
-        self.kind_switch.setToolTip("재고 관리 / 재고 현황 카테고리를 탭으로 나눠 봅니다")
-        self.kind_switch.changed.connect(self.set_kind)
-        head.addWidget(self.kind_switch)
-        head.addSpacing(tokens.space("gap-group"))
-        self.export_btn = QPushButton("주문 필요 목록 내보내기")
-        icons.set_icon(self.export_btn, "square.and.arrow.up")  # HIG: Share, Export
-        self.export_btn.clicked.connect(self._export_shortages)
-        head.addWidget(self.export_btn)
-        root.addLayout(head)
+        root.addWidget(self.header)
 
         # 장비 예약 | 진행 중인 주문: two boxes side by side on the common dashboard
         from .orders_view import OrderCard
@@ -564,107 +553,155 @@ class DashboardPage(QWidget):
         self.order_card = OrderCard()
         self.reservation_card.setVisible(False)
         self.order_card.setVisible(False)
-        if scope != "personal":
-            pair = QHBoxLayout()
-            pair.setSpacing(tokens.space("gap-section"))
-            pair.addWidget(self.reservation_card, 1)
-            pair.addWidget(self.order_card, 1)
-            root.addLayout(pair)
+        # 연구실 브리핑 카드: 사람마다 옮기기 · 숨기기 · 크기 (CardBoard, 2026-12-16)
+        self.board = None
+        if self.briefing:
+            from .card_board import CardBoard
+            self.board = CardBoard("lab")
+            self.header.add_action(self.board.bar)
+            self.board.add_card("res", "장비 예약", self.reservation_card, 2, 2)
+            self.board.add_card("orders", "진행 중인 주문", self.order_card, 1, 2)
+        from .budget_view import LabFeeCard
         from .notices_view import NoticeCard
         self.notice_card = NoticeCard()
         self.notice_card.setVisible(False)
-        if scope != "personal":  # notices are shown on the common dashboard only
-            root.addWidget(self.notice_card)
-        # 업무: one box per project (this turn, the next, 업무 완료) on the common dashboard
+        self.fee_card = LabFeeCard()  # 랩비 회차: who has paid the newest round
+        if self.briefing:  # notices and 랩비 are shown on the common dashboard only
+            self.board.add_card("notices", "공지", self.notice_card, 2, 1)
+            self.board.add_card("fee", "랩비 회차", self.fee_card, 1, 1)
+        # 연구실 2주 (RowTimeline) and 업무 진행 (HeatGrid, 완료율): the briefing's two views (2026-12-09)
+        from .dash_viz import LAB_KINDS, StockHeatCard, TimelineCard, WorkHeatCard
+        self.lab_timeline = self.work_heat = None
+        if self.briefing:
+            self.lab_timeline = TimelineCard("연구실 2주", "", LAB_KINDS)
+            self.lab_timeline.open_target.connect(self.open_target)
+            self.board.add_card("timeline", "연구실 2주", self.lab_timeline, 3, 2)
+            if work is not None:
+                self.work_heat = WorkHeatCard()
+                self.work_heat.open_target.connect(self.open_target)
+                self.board.add_card("work_heat", "업무 진행", self.work_heat, 3, 2)
+        # 업무: one box per project (this turn, 업무 완료) on the common dashboard
         self.work_section = None
-        if work is not None:
+        self.sprint_section = None
+        if work is not None and self.briefing:
             from .work_view import WorkSection
             self.work_section = WorkSection(work)
-            root.addWidget(self.work_section)
+            self.board.add_card("work", "업무", self.work_section, 3, 2)
+            from .sprint_view import SprintSection  # 마일스톤 스프린트: my open goals (2026-12-08)
+            self.sprint_section = SprintSection(work)
+            self.sprint_section.open_project.connect(self.work_section.open_project)
+            self.board.add_card("sprint", "스프린트", self.sprint_section, 3, 1)
+        # 재고 상태 (종류 × 보관 위치) above the common 자산 관리 boxes: a way into a filtered list
+        self.stock_heat = None
+        if scope == "common":
+            self.stock_heat = StockHeatCard()
+            self.stock_heat.open_target.connect(self._stock_clicked)
+            if self.board is not None:
+                self.board.add_card("stock", "재고 상태", self.stock_heat, 3, 2)
+            else:
+                root.addWidget(self.stock_heat)
 
-        self.empty_hint = QLabel()
-        self.empty_hint.setObjectName("muted")
-        self.empty_hint.setWordWrap(True)
-        root.addWidget(self.empty_hint)
-
-        self.sections = {kind: KindSection(kind) for kind in CATEGORY_KINDS}
-        for section in self.sections.values():
-            section.open_category.connect(self.open_category.emit)
-            section.open_item.connect(self.open_item.emit)
-            section.add_to_cart.connect(self.add_to_cart.emit)
-            root.addWidget(section)
-
-        self.hist_card = _card()
-        hl = QVBoxLayout(self.hist_card)
-        hl.setContentsMargins(*[tokens.space("card-pad")] * 4)
-        ht = QLabel("최근 변경")
-        ht.setObjectName("sectionTitle")
-        hl.addWidget(ht)
-        self.history = QListWidget()
-        self.history.setObjectName("history")
-        self.history.setMinimumHeight(160)
-        hl.addWidget(self.history)
-        root.addWidget(self.hist_card)
+        # the rest of the page is the 자산 관리 area only (no chips; any saved dashboard_kind is ignored)
+        self.kind = "assets"
+        self.assets = AssetsPage(project, embedded=True)
+        self.assets.open_item.connect(self.open_item.emit)
+        self.assets.add_to_cart.connect(self.add_to_cart.emit)
+        self.assets.stack.currentChanged.connect(self._assets_turned)
+        self._boxes_at: int | None = None  # where the page was scrolled to before a box was opened
+        if self.board is not None:  # 자산 관리 stays at the bottom: it can only be hidden
+            self.board.add_pinned("assets", "자산 관리", self.assets)
+            root.addWidget(self.board)
+        else:
+            root.addWidget(self.assets)
         root.addStretch(1)
+
+    def set_owner(self, person: str) -> None:
+        """Whose card layout the lab dashboard shows (each person keeps their own)."""
+        if self.board is not None:
+            self.board.set_owner(self.project, person)
 
     def set_project(self, project: Project) -> None:
         self.project = project
+        self.assets.project = project  # an open box stays open when the folder is only rebuilt
+        if self.board is not None:
+            self.board.set_owner(project, self.board.person)
         self.refresh()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self.assets.fit_list(self.height())
+
+    def _assets_turned(self, _i: int) -> None:
+        """A box was opened: bring its list to the top of the page; back: where the boxes were."""
+        bar = self.scroll.verticalScrollBar()
+        if self.assets.stack.currentWidget() is self.assets.list_page:
+            if self.assets.group is not None:
+                self._boxes_at = bar.value()
+                QTimer.singleShot(0, self, lambda: bar.setValue(self.assets.mapTo(self.scroll.widget(), QPoint(0, 0)).y()
+                                                                      - tokens.space("margin")))
+        elif self._boxes_at is not None:
+            at, self._boxes_at = self._boxes_at, None
+            QTimer.singleShot(0, self, lambda: bar.setValue(at))
 
     def _scope_clicked(self, button) -> None:
         self.scope = button.property("scope")
         self.refresh()
 
     def set_kind(self, kind: str) -> None:
-        if kind not in CATEGORY_KINDS:
-            return
-        self.kind = kind
-        self.kind_switch.set_current(kind)
-        data = app_settings.load_settings()
-        data[KIND_KEY] = kind
-        app_settings.save_settings(data)
+        """Kept for old callers: the dashboard always shows 자산 관리, whatever kind is asked for."""
+        self.kind = "assets"
         self.refresh()
 
     def refresh(self) -> None:
-        reports = {k: s.refresh(self.project, self.scope) for k, s in self.sections.items()}
-        rep = reports[self.kind]
-        in_scope = {s.category.id for s in rep.summaries}
-        for k, s in self.sections.items():
-            s.setVisible(k == self.kind and bool(reports[k].summaries))
-        self.export_btn.setVisible(self.kind == "managed")
-        scope_name = SCOPE_LABELS.get(self.scope or "", "")
-        where = scope_name + "에 " if scope_name else ""
-        if any(r.summaries for r in reports.values()):
-            other = next(CATEGORY_KINDS[k] for k in CATEGORY_KINDS if k != self.kind)
-            self.empty_hint.setText(
-                f"{where}‘{CATEGORY_KINDS[self.kind]}’ 카테고리가 없습니다. ‘{other}’ 탭을 보거나, "
-                "카테고리를 우클릭해 카테고리 설정에서 종류를 바꾸세요.")
-        else:
-            self.empty_hint.setText(
-                f"{where}아직 카테고리가 없습니다. 왼쪽 ‘+’ 버튼으로 카테고리를 "
-                "만들거나 파일 > 가져오기로 엑셀/CSV를 불러오세요.")
-        self.empty_hint.setVisible(not in_scope)
-        self.hist_card.setVisible(bool(in_scope))
+        self.assets.setVisible(True)
+        self.assets.resume(self.scope)
+        self.refresh_viz()
 
-        self.history.clear()
-        for h in self.project.history(limit=200):
-            if h["category_id"] not in in_scope:
-                continue
-            if self.history.count() >= 40:
-                break
-            label = HISTORY_LABELS.get(h["action"], h["action"])
-            title = self.project.item_title(h["item_id"]) if h["item_id"] else ""
-            detail = h["detail"] if h["detail"] != title else ""
-            self.history.addItem(f"{h['ts'].replace('T', ' ')}   [{label}] {title}  {detail}".strip())
+    # ---- timeline and heat grids ----------------------------------------------------------
+    def _stock_clicked(self, target) -> None:
+        """A heat cell on this page: open the filtered list right here (‹ back to the boxes)."""
+        _tag, _scope, kinds, places_, states, title = target
+        self.assets.open_cross(title, kinds, places_, states)
 
-    def _export_shortages(self) -> None:
-        from ..core.exporter import export_shortages
-        rep = self.sections["managed"].report
-        if not rep:
+    def refresh_viz(self) -> None:
+        from datetime import date as _date
+        from ..core import dash_data as D
+        today = _date.today()
+        if self.stock_heat is not None and self.project is not None:
+            from .dash_viz import stock_rows
+            try:
+                self.stock_heat.set_heat(stock_rows(self.project, "common"), "common")
+            except Exception:  # noqa: BLE001  a view must never break the dashboard
+                self.stock_heat.setVisible(False)
+        if self.lab_timeline is None or self.project is None:
             return
-        scope = SCOPE_LABELS.get(self.scope or "", "전체")
-        path, _ = QFileDialog.getSaveFileName(self, "주문 필요 목록 내보내기", f"주문 필요 ({scope}).xlsx",
-                                              "Excel (*.xlsx);;CSV (*.csv)")
-        if path:
-            n = export_shortages(rep, path)
-            QMessageBox.information(self, "내보내기", f"{n}개 항목을 저장했습니다.\n{path}")
+        if self._events_day != today:
+            self._load_events(today)
+        members = self.project.members()
+        projects = self.work.projects() if self.work is not None else []
+        tasks = self.work.tasks() if self.work is not None else []
+        me = people.current_user() or ""
+        rows = D.lab_timeline(members, self.events, projects, tasks, today, me)
+        n_sprint = sum(1 for r in rows if r.group == "스프린트")
+        self.lab_timeline.timeline.empty_text = "구성원이 없습니다."
+        self.lab_timeline.set_rows(rows, today, f"구성원 {len(rows) - n_sprint}명" +
+                                   (f" · 스프린트 {n_sprint}개" if n_sprint else ""))
+        if self.work_heat is not None:
+            requests = self.work.requests() if self.work is not None else []
+            self.work_heat.set_heat(D.work_heat(members, projects, tasks, requests, today))
+
+    def _load_events(self, today) -> None:
+        if self._loader is not None and self._loader.isRunning():
+            return
+        from .dash_viz import EventsLoader
+        self._events_day = today
+        # no parent: a page closed while the calendar is still being read must not destroy a
+        # running thread (Qt aborts); the loader keeps itself alive until it ends
+        w = EventsLoader(self.project.setting("calendar"), today)
+        w.done.connect(self._events_loaded)
+        self._loader = w
+        w.start()
+
+    def _events_loaded(self, events, _errors) -> None:
+        self.events = list(events or [])
+        self.refresh_viz()

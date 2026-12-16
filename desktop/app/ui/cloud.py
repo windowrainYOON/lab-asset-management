@@ -1,6 +1,7 @@
 """Google Drive projects in the UI: connect dialog, favorites and background sync."""
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Callable
 
@@ -51,6 +52,18 @@ class _Worker(QThread):
             self.failed.emit(exc)
 
 
+def _close_at_once(dlg) -> None:
+    """Close without macOS's fade. The fade stops while the display is off or the screen is
+    locked, and left the window up until then."""
+    if dlg.isVisible() and QApplication.platformName() == "cocoa":
+        try:
+            import objc
+            objc.objc_object(c_void_p=int(dlg.winId())).window().setAnimationBehavior_(2)  # None
+        except Exception:  # noqa: BLE001  it closes with the fade
+            pass
+    dlg.close()
+
+
 def run_blocking(parent, fn: Callable, message: str):
     """Run fn in a thread while keeping the UI responsive; returns its result or raises."""
     from PySide6.QtCore import QEventLoop
@@ -68,7 +81,12 @@ def run_blocking(parent, fn: Callable, message: str):
     worker.start()
     loop.exec()
     worker.wait()
-    dlg.close()
+    _close_at_once(dlg)
+    if parent is None:
+        # At launch: macOS takes a closed window off the screen only when events are
+        # processed, and this thread is busy next (building the inventory, the main
+        # window), so the progress window used to stay up behind the main window.
+        QApplication.processEvents(QEventLoop.ExcludeUserInputEvents)
     if "error" in box:
         raise box["error"]
     return box.get("result")
@@ -222,14 +240,16 @@ class CloudConnectDialog(QDialog):
         self.accept()
 
 
-def open_folder_session(parent, folder_id: str, location_set=None) -> tuple["FolderSession", Project] | None:
+def open_folder_session(parent, folder_id: str, location_set=None,
+                        cached: bool = False) -> tuple["FolderSession", Project] | None:
     """Connect to the folder (or a location set), read every spreadsheet in it and build
-    the project. Returns None if it failed (already reported to the user)."""
+    the project. cached: show the files kept from the last sync at once and fetch what
+    changed right after. Returns None if it failed (already reported to the user)."""
     from ..core import locations
     try:
         client = run_blocking(parent, drive.DriveClient, "Google Drive에 연결하는 중…")
         session = FolderSession(client, folder_id or location_set.root_id, location_set=location_set)
-        project = session.open(parent)
+        project = session.open(parent, cached=cached)
     except drive.DriveError as exc:
         QMessageBox.warning(parent, "Google Drive", str(exc))
         return None
@@ -262,8 +282,8 @@ class FolderSession(QObject):
         self.folder_id = folder_id
         self.location_set = location_set  # core.locations.LocationSet: where each feature's file is
         if remote is None and location_set is not None and not location_set.legacy and client is not None:
-            from ..integrations.gdrive.set_remote import LocationSetRemote
-            remote = LocationSetRemote(client, location_set)
+            from ..integrations.routing import folder_remote_for
+            remote = folder_remote_for(client, location_set)
         self.remote = remote or DriveFolderRemote(client, folder_id)
         self.model = FolderModel(self.remote, settings.user_data_dir() / "cloud" / folder_id)
         self.name = folder_id
@@ -281,6 +301,7 @@ class FolderSession(QObject):
         self._worker: _Worker | None = None
         self._paused = 0
         self._rebuild_due = False
+        self._catch_up = False      # opened from the kept files: the first sync also reads the rest
         self.last_sync = ""
         self.check_timer = QTimer(self, interval=CHANGE_CHECK_MS)
         self.check_timer.timeout.connect(self._check)
@@ -295,21 +316,65 @@ class FolderSession(QObject):
             if follow_replaced(self.client, s):  # files converted to Google Sheets elsewhere
                 self.set_changed = True
         self.name = self.remote.folder_name()
+        self.model.cache_key = self._cache_key()
         self.model.load()
         self._load_orders()
+        self._load_boards()
+
+    def _cache_key(self) -> str:
+        """Which places the kept files came from: another folder chosen for a feature (or
+        on this Mac) must not show the old one's files."""
+        s = self.location_set
+        if s is None or s.legacy:
+            return ""
+        from ..core import storage
+        from ..core.locations import ROLES
+        return json.dumps([1, s.id, s.root_id] + [[r, s.provider(r), s.get(r), storage.local_path(s.id, r)]
+                                                  for r in ROLES], ensure_ascii=False)
+
+    def _load_cached(self) -> bool:
+        """Everything as of the last sync, without the network. False: read it all."""
+        s = self.location_set
+        if s is None or s.legacy:
+            return False
+        from ..core.locations import FILE_ROLES
+        from ..integrations.gdrive.convert import EXCEL
+        if any(s.path(r).lower().endswith(EXCEL) for r in FILE_ROLES if s.get(r) and r != "overlay"):
+            return False  # may have been converted to a Google Sheet since (follow_replaced)
+        self.model.cache_key = self._cache_key()
+        if not self.model.load_cached():
+            return False
+        self.name = s.name or self.folder_id
+        if self.order_folder_id:
+            from ..core.orders import load_order_cache
+            try:
+                self.orders = load_order_cache(self.model.cache_dir / "orders")
+            except Exception:  # noqa: BLE001  the first sync reads them again
+                self.orders = None
+        self._load_boards(cached=True)
+        self._catch_up = True
+        return True
+
+    @staticmethod
+    def _load_board(board, cached: bool) -> None:
+        file = getattr(board, "file", board)  # AttendanceStore is its own file
+        if not (cached and file.load_cached()):
+            board.load()
+
+    def _load_boards(self, cached: bool = False) -> None:
         from ..core.notices import NoticeBoard
         self.notices = NoticeBoard(self.remote, self.model.cache_dir, self.model.notice_id)
         try:
-            self.notices.load()
+            self._load_board(self.notices, cached)
         except Exception:  # noqa: BLE001  the folder still opens without notices
             self.notices.notices = []
         from ..core.work import WorkBoard
         self.work = WorkBoard(self.remote, self.model.cache_dir, self.model.work_id)
         try:
-            self.work.load()
+            self._load_board(self.work, cached)
         except Exception:  # noqa: BLE001  the folder still opens without the work file
             self.work.projects, self.work.tasks = [], []
-        self._load_features()
+        self._load_features(cached)
 
     def _feature_remote(self, role: str):
         """Where a feature file is read from and created in."""
@@ -343,7 +408,7 @@ class FolderSession(QObject):
         self.attendance = att.AttendanceStore(self._feature_remote("attendance"), self.model.cache_dir, rf.id)
         self.attendance.load()
 
-    def _load_features(self) -> None:
+    def _load_features(self, cached: bool = False) -> None:
         """장비 예약 / 주문 요청 / 예산: each its own file (made on first save if missing)."""
         from ..core.budget import BudgetBook
         from ..core.order_requests import OrderRequestBoard
@@ -354,14 +419,14 @@ class FolderSession(QObject):
                                 ("budget", BudgetBook, "budget")):
             board = cls(self._feature_remote(role), cache, self._feature_id(role))
             try:
-                board.load()
+                self._load_board(board, cached)
             except Exception:  # noqa: BLE001  the folder still opens without it
                 pass
             setattr(self, attr, board)
         from ..core.attendance import AttendanceStore
         self.attendance = AttendanceStore(self._feature_remote("attendance"), cache, self._feature_id("attendance"))
         try:
-            self.attendance.load()
+            self._load_board(self.attendance, cached)
         except Exception as exc:  # noqa: BLE001  the folder still opens without it
             self.attendance.error = str(exc)
         self._share_set()
@@ -388,16 +453,21 @@ class FolderSession(QObject):
         from ..core.orders import load_order_folder
         from ..integrations.gdrive.folder_remote import DriveFolderRemote
 
-        self.orders, self.order_error = None, ""
         if not self.order_folder_id:
+            self.orders, self.order_error = None, ""
             return
         try:
             remote = DriveFolderRemote(self.client, self.order_folder_id) if self.client else self.order_remote
             self.orders = load_order_folder(remote, self.model.cache_dir / "orders")
+            self.order_error = ""
         except Exception as exc:  # noqa: BLE001  inventory still opens without order info
-            self.order_error = str(exc)
+            self.orders, self.order_error = None, str(exc)
 
-    def open(self, parent) -> Project:
+    def open(self, parent, cached: bool = False) -> Project:
+        if cached and run_blocking(parent, self._load_cached, "저장해 둔 파일을 여는 중…"):
+            project = self._build()
+            QTimer.singleShot(1000, self, self.sync_background)  # then what changed since
+            return project
         run_blocking(parent, self._load, "폴더의 파일을 모두 읽는 중…")
         return self._build()
 
@@ -456,6 +526,8 @@ class FolderSession(QObject):
         return self.model.pending() or any(b.dirty() for b in self._boards())
 
     def _idle_text(self) -> str:
+        if getattr(self, "_waiting_text", ""):
+            return self._waiting_text
         return f"최신 상태 · {self.last_sync}" if self.last_sync else "최신 상태"
 
     def _check(self) -> None:
@@ -492,6 +564,16 @@ class FolderSession(QObject):
         boards = False
         for b in self._boards():
             boards = b.sync() or boards
+        if self._catch_up:
+            inventory = self._read_orders_again() or inventory
+            self._catch_up = False
+        for b in self._boards():
+            keep = getattr(getattr(b, "file", None), "keep_start", None)
+            try:
+                if keep is not None:
+                    keep()
+            except Exception:  # noqa: BLE001  only makes the next launch read that file again
+                pass
         if self.set_changed:
             self.set_changed = False
             self._share_set()
@@ -499,6 +581,19 @@ class FolderSession(QObject):
             if self.location_set is not None:
                 locations.remember_set(self.location_set)
         return res, inventory, boards
+
+    def _read_orders_again(self) -> bool:
+        """The order records changed since the copies shown at launch?"""
+        from ..core.orders import order_versions
+        dest = self.model.cache_dir / "orders"
+        before, shown = order_versions(dest), self.orders
+        if not self.order_folder_id:
+            return False
+        self._load_orders()
+        if self.orders is None and shown is not None:
+            self.orders = shown  # not reachable now: keep what is on screen
+            return False
+        return shown is None or order_versions(dest) != before
 
     def sync_background(self) -> None:
         if self._worker is not None:
@@ -519,8 +614,11 @@ class FolderSession(QObject):
                 None, "Google Drive",
                 "다른 곳에서 파일이 바뀌어 일부 수정을 적용하지 못했습니다. 바뀐 파일을 다시 읽었습니다.\n\n"
                 + "\n".join(res.skipped[:10]))
+        reapplied = self._tell_storage(res)
         if boards:
             self.boards_changed.emit()
+        if reapplied:
+            self._rebuild_due = True
         if inventory:
             if self._busy_ui() or self.model.pending():
                 self._rebuild_due = True  # after the dialog closes / the edit is sent
@@ -528,6 +626,33 @@ class FolderSession(QObject):
                 self.remote_changed.emit()
                 return
         self.status_changed.emit(self._idle_text())
+
+    def _tell_storage(self, res) -> bool:
+        """Folder storages (Dropbox, a folder on this Mac): what waited, what was merged,
+        and our edits someone's later save undid (다시 적용 / 버리기). True when edits
+        were queued again."""
+        alerts = self.model.take_alerts()
+        if alerts:
+            QMessageBox.information(None, "재고 파일", "\n\n".join(alerts[:6]))
+        again = False
+        for fid in list(self.model.lost):
+            fs = self.model.files.get(fid)
+            n = len(self.model.lost[fid])
+            box = QMessageBox(QMessageBox.Warning, "재고 파일",
+                              f"{fs.stem if fs else '파일'}: 다른 곳에서 예전 파일로 저장해 앱에서 바꾼 {n}칸이 되돌아갔습니다.")
+            box.setInformativeText("다시 적용하면 앱에서 바꾼 값을 지금 파일 위에 다시 씁니다. 그 사람이 바꾼 다른 칸은 그대로 둡니다.")
+            redo = box.addButton("다시 적용", QMessageBox.AcceptRole)
+            box.addButton("버리기", QMessageBox.RejectRole)
+            box.exec()
+            if box.clickedButton() is redo:
+                again = self.model.reapply_lost(fid) > 0 or again
+            else:
+                self.model.discard_lost(fid)
+        if res.waiting:
+            self._waiting_text = "저장 대기 · " + res.waiting[0] + (f" 외 {len(res.waiting) - 1}개" if len(res.waiting) > 1 else "")
+        else:
+            self._waiting_text = ""
+        return again
 
     def _sync_failed(self, exc) -> None:
         self._worker = None
@@ -557,7 +682,16 @@ class FolderSession(QObject):
         if not self.dirty():
             return True
         try:
-            run_blocking(parent, self._send, "변경 사항을 Google Drive에 저장하는 중…")
+            res = run_blocking(parent, self._send, "변경 사항을 저장하는 중…")
+            if getattr(res, "waiting", None):  # a file is open in Excel / still syncing
+                choice = QMessageBox.question(
+                    parent, "저장 대기 중",
+                    "아직 저장하지 못한 파일이 있습니다.\n" + "\n".join(res.waiting[:6])
+                    + "\n\n‘아니요’를 누르면 닫지 않고 기다립니다 (Excel에서 파일을 닫으면 자동으로 저장됩니다). "
+                      "그래도 닫을까요? 저장하지 못한 수정은 사라집니다.")
+                if choice != QMessageBox.Yes:
+                    self.start()
+                    return False
             return True
         except Exception as exc:  # noqa: BLE001
             choice = QMessageBox.question(

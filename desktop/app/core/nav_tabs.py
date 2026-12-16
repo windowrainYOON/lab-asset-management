@@ -6,6 +6,9 @@ from the Drive folder on each launch, so categories are keyed by scope and name)
 - "dash:common", "dash:personal", "schedule", "work", "reservations", "orders", "budget", "notices", "attendance"
 - "cat:<scope>:<category name>"
 - "seq:common", "seq:personal"
+- "assets:personal" (자산 관리: part of the dashboards since 2026-12-04, no row of its own)
+- "assets:common": 공용 자산 관리, the first row of Common Asset (2026-12-09), so members who are not
+  managers can look up the lab's stock too (the same 자산 관리 area as the 공용 대시보드, no briefing)
 
 Which tabs are hidden is a per-user choice, kept in the local settings file.
 """
@@ -16,12 +19,16 @@ from dataclasses import dataclass, field
 from . import settings
 from .models import SCOPES
 
+# 2026-12-10 (persona paths): 나의 오늘 and 연구실 대시보드 are two rows for everyone; 개인 자산 moved to
+# the top of Personal Asset; 업무 요청 left the sidebar for an icon beside the cart in the top bar.
+MY_DAY_KEY = "dash:me"
+PERSONAL_DASH_KEY = "dash:personal"
+PERSONAL_DASH_LABEL = "개인 자산"
 HOME_TABS = [
-    ("dash:common", "공용 대시보드"),
-    ("dash:personal", "개인 품목 대시보드"),
+    (MY_DAY_KEY, "나의 오늘"),
+    ("dash:common", "연구실 대시보드"),
     ("schedule", "일정"),
     ("work", "업무"),
-    ("requests", "업무 요청"),
     ("reservations", "장비 예약"),
     ("orders", "주문"),
     ("budget", "예산"),
@@ -29,6 +36,11 @@ HOME_TABS = [
     ("attendance", "출퇴근 기록"),
 ]
 HOME_TITLE = "메뉴"
+ASSETS_KEY = "assets:personal"  # 자산 관리: every person's items, by 종류 · 위치 · 재고 · 주문
+ASSETS_COMMON_KEY = "assets:common"  # 자산 관리 of Common Asset: the inventory files, by sheet · 위치 · 재고 · 주문
+ASSETS_KEYS = {"personal": ASSETS_KEY, "common": ASSETS_COMMON_KEY}
+ASSETS_LABEL = "자산 관리"
+COMMON_ASSETS_LABEL = "공용 자산 관리"
 HIDDEN_TITLE = "숨긴 항목"
 
 # Sequence Map: the SnapGene maps in the Drive folder, one tab per subfolder.
@@ -64,6 +76,10 @@ def all_sections(project) -> list[Section]:
     out = [Section("home", HOME_TITLE, [Tab(k, label, section=HOME_TITLE) for k, label in HOME_TABS])]
     for scope, label in SCOPES:
         sec = Section(scope, label, scope=scope)  # no ALL CAPS labels (typography-desktop.md)
+        if scope == "common":
+            sec.tabs.append(Tab(ASSETS_COMMON_KEY, COMMON_ASSETS_LABEL, section=label))
+        else:
+            sec.tabs.append(Tab(PERSONAL_DASH_KEY, PERSONAL_DASH_LABEL, section=label))
         for cat in project.categories(scope):
             sec.tabs.append(Tab(category_key(scope, cat.name), cat.name, cat.id, label))
         out.append(sec)
@@ -83,7 +99,7 @@ def split(sections: list[Section], hidden: set[str]) -> tuple[list[Section], lis
 
 
 def hidden_tabs() -> set[str]:
-    return set(settings.load_settings().get("hidden_tabs", []))
+    return set(settings.load_settings().get("hidden_tabs", [])) - {"requests"}
 
 
 def set_hidden_tabs(keys) -> None:

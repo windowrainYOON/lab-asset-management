@@ -103,3 +103,44 @@ def uninstall_reminders() -> None:
 
 def reminders_installed() -> bool:
     return reminder_plist_path().exists()
+
+
+# ---- which computer sends the alert mails (project setting "reminders_host") --------------
+HOST_KEY = "reminders_host"
+
+
+def this_computer() -> dict:
+    """{'id': host name, 'name': the name people know it by (System Settings → 공유)}."""
+    import socket
+    host = socket.gethostname().split(".")[0]
+    name = ""
+    if supported():
+        try:
+            name = subprocess.run(["scutil", "--get", "ComputerName"], capture_output=True, text=True,
+                                  timeout=3).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            name = ""
+    return {"id": host, "name": name or host}
+
+
+def sender(project) -> str:
+    """'here' (this Mac sends), 'other' (another computer does) or 'none'."""
+    host = (project.setting(HOST_KEY) if project else None) or {}
+    me = this_computer()["id"]
+    if host.get("id") and host["id"] != me:
+        return "other"
+    if reminders_installed():
+        return "here"
+    return "none"
+
+
+def mark_sender(project, on: bool) -> None:
+    """Record (or clear) this Mac as the one that sends, after turning its sender on or off."""
+    if project is None:
+        return
+    me = this_computer()
+    host = project.setting(HOST_KEY) or {}
+    if on:
+        project.set_setting(HOST_KEY, me)
+    elif host.get("id") == me["id"]:
+        project.set_setting(HOST_KEY, {})

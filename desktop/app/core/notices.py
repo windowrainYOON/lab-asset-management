@@ -9,6 +9,11 @@ voter's name in a public poll; in an anonymous one (무기명) it is a short HMA
 id and the name made with the lab's vote key (settings file, `notice_vote.key`), so the sheet
 does not show who chose what but the same person can still change their vote from any device.
 투표 참여 lists who has voted (also for anonymous polls).
+게시 시각 (optional) "YYYY-MM-DD HH:MM": a scheduled notice, hidden from the web app, the
+dashboards and the briefings until then (this app's list shows it as 예약). Its 날짜 is the
+same time, so it sorts where it will appear.
+메일 받는 사람: names, comma separated; the web app's server mails them at 게시 시각 (or at
+once) every five minutes and writes the time into 메일 보냄, so nobody gets it twice.
 The web app (webapp/server/Notices.gs) reads and writes the same format.
 It is not shown as an inventory category.
 """
@@ -26,7 +31,8 @@ from pathlib import Path
 from .importer import clean_text
 
 NOTICE_NAME = "공지사항.xlsx"
-HEADERS = ["ID", "날짜", "제목", "내용", "작성자", "중요", "열람", "투표", "투표 결과", "투표 참여"]
+HEADERS = ["ID", "날짜", "제목", "내용", "작성자", "중요", "열람", "투표", "투표 결과", "투표 참여",
+           "게시 시각", "메일 받는 사람", "메일 보냄"]
 VOTE_SETTING = "notice_vote"  # shared setting {"key": ...}: the lab's key for anonymous ballots
 _DEADLINE = re.compile(r"(\d{4}-\d{2}-\d{2}) (\d{1,2}):(\d{2})")
 
@@ -99,6 +105,17 @@ class Poll:
     def has_ballots(self) -> bool:
         return any(self.ballots.values())
 
+    def winners(self) -> list[int]:
+        """The choice(s) with the most votes (all of them on a tie); none before any vote."""
+        counts = self.counts()
+        top = max(counts, default=0)
+        return [i for i, c in enumerate(counts) if top and c == top]
+
+    def ranked(self) -> list[int]:
+        """Choices from most to fewest votes (ties keep their order): the result after 마감."""
+        counts = self.counts()
+        return sorted(range(len(self.options)), key=lambda i: -counts[i])
+
 
 def clean_option(text: str) -> str:
     return " ".join((text or "").replace("|", "/").split())[:100]
@@ -147,6 +164,9 @@ class Notice:
     pinned: bool = False
     readers: list[str] = field(default_factory=list)
     poll: Poll | None = None
+    publish_at: str = ""   # "YYYY-MM-DD HH:MM" for a scheduled notice, else ""
+    mail_to: list[str] = field(default_factory=list)
+    mailed: str = ""       # when the web app's server sent the mail
     # where the row sits in the sheet and the sheet's own columns (kept on write, so
     # cell-by-cell writes to a Google Sheet land on this notice's row; 0 = not in the sheet yet)
     row: int = field(default=0, compare=False, repr=False)
@@ -154,6 +174,16 @@ class Notice:
 
     def read_by(self, name: str) -> bool:
         return bool(name) and name in self.readers
+
+    def scheduled(self, now: str | None = None) -> bool:
+        """Not out yet (게시 시각 still ahead)."""
+        now = now or datetime.now().strftime("%Y-%m-%d %H:%M")
+        return bool(self.publish_at) and now < self.publish_at
+
+
+def visible(notices: list[Notice], now: str | None = None) -> list[Notice]:
+    """The notices people can see now (scheduled ones wait for their 게시 시각)."""
+    return [n for n in notices if not n.scheduled(now)]
 
 
 def read_notices(path: Path) -> list[Notice]:
@@ -179,10 +209,16 @@ def read_notices(path: Path) -> list[Notice]:
         out.append(Notice(get(r, "ID") or uuid.uuid4().hex[:8], get(r, "날짜"), get(r, "제목"), get(r, "내용"),
                           get(r, "작성자"), get(r, "중요").strip().lower() in ("o", "y", "yes", "true", "1", "중요", "★"),
                           split_names(get(r, "열람")),
-                          Poll.parse(get(r, "투표"), get(r, "투표 결과"), get(r, "투표 참여"))))
+                          Poll.parse(get(r, "투표"), get(r, "투표 결과"), get(r, "투표 참여")),
+                          _stamp(get(r, "게시 시각")), split_names(get(r, "메일 받는 사람")), get(r, "메일 보냄")))
     for n, i in zip(out, [i for i, r in enumerate(rows[1:], start=2) if get(r, "ID") or get(r, "제목") or get(r, "내용")]):
         n.row, n.cols = i, head
     return sort_notices(out)
+
+
+def _stamp(text: str) -> str:
+    m = _DEADLINE.search(text or "")
+    return f"{m.group(1)} {int(m.group(2)):02d}:{m.group(3)}" if m else ""
 
 
 def split_names(text: str) -> list[str]:
@@ -195,8 +231,8 @@ def split_names(text: str) -> list[str]:
 
 
 def newest(notices: list[Notice], count: int = 3) -> list[Notice]:
-    """The latest `count` notices by date (the dashboard)."""
-    return sorted(notices, key=lambda n: _neg(n.date))[:count]
+    """The latest `count` notices by date (the dashboard); scheduled ones are left out."""
+    return sorted(visible(notices), key=lambda n: _neg(n.date))[:count]
 
 
 def sort_notices(notices: list[Notice]) -> list[Notice]:
@@ -211,7 +247,8 @@ def _neg(text: str) -> str:
 def notice_cells(n: Notice) -> dict[str, str]:
     p = n.poll
     vals = [n.id, n.date, n.title, n.body, n.author, "★" if n.pinned else "", ", ".join(n.readers),
-               p.spec_text() if p else "", p.ballots_text() if p else "", ", ".join(p.voters) if p else ""]
+               p.spec_text() if p else "", p.ballots_text() if p else "", ", ".join(p.voters) if p else "",
+               n.publish_at, ", ".join(n.mail_to), n.mailed]
     return dict(zip(HEADERS, vals))
 
 
@@ -320,6 +357,7 @@ class NoticeBoard:
             if old is not None:
                 new.row, new.cols = old.row, old.cols
                 new.readers = list(dict.fromkeys(old.readers + new.readers))
+                new.mailed = old.mailed  # the server's stamp: never mail twice
             return [n for n in ns if n.id != new.id] + [new]
         return self._save(change)
 
@@ -328,7 +366,7 @@ class NoticeBoard:
         """Cast, change (choices) or take back (empty choices) `name`'s vote, until the deadline."""
         name = (name or "").strip()
         if not name:
-            raise VoteError("설정에서 내 이름(보내는 사람 이름)을 먼저 적어 주세요.")
+            raise VoteError("누가 투표하는지 먼저 골라 주세요.")
 
         def change(ns):
             n = next((x for x in ns if x.id == notice_id), None)

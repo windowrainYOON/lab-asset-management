@@ -38,6 +38,12 @@ QT_ICON_TEXT_GAP = 4
 
 # Priority 3: custom symbols on the same grid and stroke, for actions the set lacks.
 CUSTOM = {
+    # a field's clear button (SF Symbols name): a filled circle with the ✕ knocked out
+    "xmark.circle.fill": {
+        "hig": False, "rtl": "keep",
+        "svg": '<circle cx="12" cy="12" r="9.5" fill="currentColor" stroke="none"/>'
+               '<path d="M9 9l6 6M15 9l-6 6" stroke="var(--hig-icon-knockout, var(--background))"/>',
+    },
     # Desktop disclosure triangles (layout-desktop.md: closed points to the start, open points down)
     "arrowtriangle.right.fill": {
         "hig": False, "rtl": "flip",
@@ -78,11 +84,43 @@ CUSTOM = {
         "hig": False, "rtl": "keep",
         "svg": '<path d="M4.5 6 8 18l4-11 4 11 3.5-12"/><path d="M3.5 10.5h17M3.5 13.5h17"/>',
     },
+    "photo.on.rectangle": {  # import a picture (SF Symbols name)
+        "hig": False, "rtl": "keep",
+        "svg": '<rect x="6.5" y="4" width="14" height="11" rx="2"/><path d="M3.5 8v9.5A2.5 2.5 0 0 0 6 20h10.5"/>'
+               '<path d="m9 13 3.2-3.2a1 1 0 0 1 1.4 0L17 13.2"/><circle cx="16.5" cy="7.5" r="1"/>',
+    },
     "cart.badge.plus": {  # add to cart (SF Symbols name)
         "hig": False, "rtl": "flip",
         "svg": '<path d="M2.5 4h2.6l2.2 10.2a1.5 1.5 0 0 0 1.5 1.2h8.4a1.5 1.5 0 0 0 1.5-1.1L20.5 8H6"/>'
                '<circle cx="9.5" cy="19.5" r="1.2"/><circle cx="17" cy="19.5" r="1.2"/>'
                '<path d="M13 8.5v4.5M10.75 10.75h4.5"/>',
+    },
+    "pin.fill": {  # a pinned notice (SF Symbols name)
+        "hig": False, "rtl": "keep",
+        "svg": '<path fill="currentColor" d="M9 3.5h6l-.8 5.2 3.3 3.3v1.5h-11V12l3.3-3.3z"/><path d="M12 13.5V21"/>',
+    },
+    "envelope": {  # mail (SF Symbols name)
+        "hig": False, "rtl": "keep",
+        "svg": '<rect x="3" y="5.5" width="18" height="13" rx="2"/><path d="m3.5 7 8.5 6.5L20.5 7"/>',
+    },
+    "tray": {  # nothing here yet (SF Symbols name)
+        "hig": False, "rtl": "keep",
+        "svg": '<path d="M3.5 13.5 6 5.5h12l2.5 8V18a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 18z"/>'
+               '<path d="M3.5 13.5h5a3.5 3.5 0 0 0 7 0h5"/>',
+    },
+    "paperplane": {  # 주문: 내 요청 (SF Symbols name)
+        "hig": False, "rtl": "flip",
+        "svg": '<path d="M20.5 3.5 3.5 10.5l7 3 3 7z"/><path d="m20.5 3.5-10 10"/>',
+    },
+    "tray.and.arrow.down": {  # 주문: 들어온 요청 (SF Symbols name)
+        "hig": False, "rtl": "keep",
+        "svg": '<path d="M3.5 14.5 5.5 9h3M15.5 9h3l2 5.5V18a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 18z"/>'
+               '<path d="M3.5 14.5h5a3.5 3.5 0 0 0 7 0h5"/><path d="M12 3v8M9 8l3 3 3-3"/>',
+    },
+    "ellipsis.circle": {  # more actions (SF Symbols name)
+        "hig": False, "rtl": "keep",
+        "svg": '<circle cx="12" cy="12" r="9"/><circle cx="8" cy="12" r=".9" fill="currentColor"/>'
+               '<circle cx="12" cy="12" r=".9" fill="currentColor"/><circle cx="16" cy="12" r=".9" fill="currentColor"/>',
     },
 }
 

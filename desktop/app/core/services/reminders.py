@@ -21,7 +21,21 @@ WEEKDAY = "월화수목금토일"
 def recipients(assignee: str, members: list[dict]) -> list[str]:
     if assignee == "all":
         return [m["email"] for m in members if m.get("email")]
-    return [assignee] if assignee and "@" in assignee else []
+    out = []
+    for a in (assignee or "").split(","):
+        a = a.strip()
+        if "@" in a and a not in out:
+            out.append(a)
+    if not out and assignee and "name:" in assignee:  # members without an email in the list
+        names = [a.strip()[5:] for a in assignee.split(",") if a.strip().startswith("name:")]
+        out = [m["email"] for m in members if m.get("email") and m.get("name") in names]
+    return out
+
+
+def alert_to(ev) -> str:
+    """Who an alert goes to: everyone for a 전체 미팅 (also one with 담당 people)."""
+    from ..people import is_all
+    return "all" if is_all(ev) else (ev.assignee or "")
 
 
 def due_alerts(events, now: datetime) -> list:
@@ -50,6 +64,8 @@ def alert_mail(ev) -> tuple[str, str, str]:
     subject = f"[Asset Manager 일정] {ev.title} · {when}"
     rows = [("일정", ev.title), ("시간", when), ("장소", ev.location), ("담당", ev.assignee_name or
             ("전체" if ev.assignee == "all" else ev.assignee)), ("내용", ev.description)]
+    if ev.assignee != "all" and alert_to(ev) == "all":  # 전체 미팅 with 담당 people
+        rows.insert(3, ("대상", "전체 구성원"))
     body = "".join(f'<tr><td style="padding:4px 12px 4px 0;color:#5f6b7a">{k}</td><td>{h.escape(v)}</td></tr>'
                    for k, v in rows if v)
     html = (f'<div style="font-family:-apple-system,sans-serif"><h3>곧 시작하는 일정</h3><table>{body}</table>'
@@ -90,7 +106,7 @@ def run() -> int:
             log.warning("calendar not read: %s", e)
         members = overlay.get("members", [])
         for ev in due_alerts(events, now):
-            to = recipients(ev.assignee, members)
+            to = recipients(alert_to(ev), members)
             if not to:
                 continue
             gmail.send(to, *alert_mail(ev))

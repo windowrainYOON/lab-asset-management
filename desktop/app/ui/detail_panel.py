@@ -20,6 +20,14 @@ from .alerts import confirm_delete
 from .inset import InsetGroup, inset_title, value_label
 from .table_model import compact_rows, state_dot
 
+def _group_title(text: str) -> QLabel:
+    """Group header in the inspector: 11/600 secondary (SectionHeader)."""
+    lbl = QLabel(text)
+    lbl.setObjectName("groupHeader")
+    lbl.setContentsMargins(tokens.space("row-pad"), 0, 0, 0)
+    return lbl
+
+
 DETAIL_PRESETS = ["보관 조건", "농도", "희석 배수", "버퍼", "사용 조건", "상태", "유효기간", "주문 정보", "메모"]
 
 
@@ -47,10 +55,21 @@ class DetailPanel(QWidget):
         self.subtitle.setWordWrap(True)
         layout.addWidget(self.title)
         layout.addWidget(self.subtitle)
+        # everything below is shown only while an item is chosen; otherwise one EmptyState
+        outer = layout
+        self.body = QWidget()
+        layout = QVBoxLayout(self.body)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(tokens.space("space-2"))
+        outer.addWidget(self.body, 1)
+        from .widgets import EmptyState
+        self.empty = EmptyState("list.bullet", "항목을 고르면 재고와 메모가 보입니다",
+                                "표에서 행을 고르면 세부 조건과 상태를 기록할 수 있습니다.")
+        outer.addWidget(self.empty, 1)
 
         # stock controls: one inset group
         layout.addSpacing(tokens.space("space-2"))
-        layout.addWidget(inset_title("재고"))
+        layout.addWidget(_group_title("재고"))
         stock = InsetGroup()
         self.state_dot = QLabel()
         self.state_label = QLabel("-")  # StatusIndicator: dot + word
@@ -71,6 +90,10 @@ class DetailPanel(QWidget):
         stock.add_row("상태 지정", self.status_combo)
         self.threshold_spin = QDoubleSpinBox()
         self.threshold_spin.setRange(-1, 100000)
+        self.threshold_spin.setProperty("valueField", True)  # hig-value: no box on the card
+        self.threshold_spin.setProperty("compact", True)
+        self.threshold_spin.setButtonSymbols(QDoubleSpinBox.NoButtons)
+        self.threshold_spin.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         self.threshold_spin.setDecimals(1)
         self.threshold_spin.setSpecialValueText("카테고리 기본값")
         self.threshold_spin.setToolTip("이 값 이하이면 부족으로 표시합니다. 맨 아래 값은 카테고리 기본값을 따릅니다.")
@@ -81,7 +104,7 @@ class DetailPanel(QWidget):
         layout.addWidget(stock)
 
         # details
-        layout.addWidget(inset_title("세부 조건 · 상태 · 메모"))
+        layout.addWidget(_group_title("세부 조건 · 상태 · 메모"))
         head = QHBoxLayout()
         self.preset_combo = QComboBox()
         self.preset_combo.addItems(DETAIL_PRESETS)
@@ -101,16 +124,16 @@ class DetailPanel(QWidget):
         layout.addWidget(self.details, 2)
         # Delete (hig-delete): leading, apart from 추가, "verb + object…", confirmed first
         del_row = QHBoxLayout()
-        self.del_btn = QPushButton("조건 삭제…")
-        self.del_btn.setObjectName("destructive")
-        icons.set_icon(self.del_btn, "trash")
+        self.del_btn = QPushButton()
+        self.del_btn.setObjectName("destructive")  # hig-delete squircle, at the group's start
+        icons.set_icon(self.del_btn, "trash", "조건 삭제…")
         self.del_btn.setToolTip("고른 세부 조건 행을 지웁니다")
         self.del_btn.clicked.connect(self._delete_detail)
         del_row.addWidget(self.del_btn)
         del_row.addStretch(1)
         layout.addLayout(del_row)
 
-        layout.addWidget(inset_title("변경 이력"))
+        layout.addWidget(_group_title("변경 이력"))
         self.history = QListWidget()
         self.history.setObjectName("history")
         layout.addWidget(self.history, 1)
@@ -146,8 +169,16 @@ class DetailPanel(QWidget):
             self.qty_unit.setText("")
             self.details.setRowCount(0)
             self.history.clear()
+            self._show_body(False)
             return
+        self._show_body(True)
         self.refresh()
+
+    def _show_body(self, on: bool) -> None:
+        self.body.setVisible(on)
+        self.title.setVisible(on)
+        self.subtitle.setVisible(on)
+        self.empty.setVisible(not on)
 
     def refresh(self) -> None:
         if self.item_id is None:

@@ -520,3 +520,65 @@ def recompute_tail(st: dict) -> dict:
             e["balance"] = prev + (e.get("income") or 0) - (e.get("expense") or 0)
         prev = e["balance"]
     return st
+
+
+# ---- 랩비 at a glance (dashboards) ---------------------------------------------------------
+@dataclass
+class FeeStatus:
+    name: str = ""          # 한글 (or English when there is none)
+    total: int = 0          # owed this round (carryover + fee)
+    paid: int = 0           # 랩비 deposits since the round was made
+    last: str = ""          # date of the last such deposit, as written in the ledger
+
+    @property
+    def left(self) -> int:
+        return max(0, self.total - self.paid)
+
+    @property
+    def state(self) -> str:
+        """'paid' | 'partial' | 'none'"""
+        if self.left == 0:
+            return "paid"
+        return "partial" if self.paid > 0 else "none"
+
+
+def _last_paid(state: dict, korean: str, english: str, since: str) -> str:
+    start = parse_day(since) if since else None
+    last = ""
+    for e in entries(state):
+        if not e.income or "랩비" not in e.desc or not any(n and n in e.desc for n in (korean, english)):
+            continue
+        if start and (e.day is None or e.day < start):
+            continue
+        last = e.date
+    return last
+
+
+def fee_statuses(state: dict) -> tuple[FeeRound | None, list[FeeStatus]]:
+    """The newest round and, per person on it, what they owe and have paid since."""
+    rs = rounds(state) if state else []
+    if not rs:
+        return None, []
+    rnd = rs[-1]
+    out = [FeeStatus(ln.korean or ln.name, rnd.total(ln), paid_since(state, ln.korean, ln.name, rnd.made),
+                     _last_paid(state, ln.korean, ln.name, rnd.made)) for ln in rnd.lines]
+    return rnd, out
+
+
+def my_fee(state: dict, korean: str, english: str = "") -> tuple[FeeRound | None, FeeStatus | None]:
+    """The newest round and my line on it (by 한글 or English name), or None when I am not on it."""
+    rnd, stats = fee_statuses(state)
+    if rnd is None:
+        return None, None
+    for ln, st in zip(rnd.lines, stats):
+        if (korean and korean in (ln.korean, ln.name)) or (english and english in (ln.name, ln.korean)):
+            return rnd, st
+    return rnd, None
+
+
+def round_month(label: str) -> str:
+    """'2026.12' → '12월'; anything else as written."""
+    parts = (label or "").replace("-", ".").split(".")
+    if len(parts) >= 2 and parts[1].isdigit():
+        return f"{int(parts[1])}월"
+    return label

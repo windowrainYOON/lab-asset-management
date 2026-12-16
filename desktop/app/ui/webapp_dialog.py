@@ -109,7 +109,8 @@ class WebAppDialog(QDialog):
         if not keep and QMessageBox.question(
                 self, "웹앱 비밀번호", "모든 휴대폰이 새 비밀번호를 다시 넣어야 합니다. 바꿀까요?") != QMessageBox.Yes:
             return
-        me = (app_settings.load_settings().get("requester_name") or "").strip()
+        from ..core import people
+        me = people.me()
         value = wp.change(self.setting(), new, keep, me)
         self.project.set_setting(wp.KEY, value)
         self.new.clear()

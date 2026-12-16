@@ -19,14 +19,15 @@ from ..core import work as W
 from .inset import InsetGroup, inset_title
 from .table_model import compact_rows
 from .theme import tokens
-from .widgets import InspectorPanel, Segmented
+from .widgets import EmptyState, InspectorPanel, PageHeader, Segmented, status_item
 
 COLS = ["날짜", "업무", "요청 내용", "보낸 사람", "받는 사람", "상태"]
 FILTERS = [("all", "전체"), ("to", "나에게 온 요청"), ("from", "내가 보낸 요청")]
 
 
 def me() -> str:
-    return settings.load_settings().get("requester_name", "").strip()
+    from ..core import people
+    return people.me()
 
 
 def _same(a: str, b: str) -> bool:
@@ -55,17 +56,22 @@ class RequestCompose(QWidget):
         head = QLabel("요청 보내기")
         head.setObjectName("sectionTitle")
         lay.addWidget(head)
-        sub = QLabel("업무를 고르면 그 업무 담당자에게 갑니다. 제목 없이 내용만 적어요.")
+        sub = QLabel("받는 사람을 먼저 고르세요. 업무는 골라도 되고 안 골라도 돼요. 제목 없이 내용만 적어요.")
         sub.setObjectName("muted")
         sub.setWordWrap(True)
         lay.addWidget(sub)
+        # 2026-12-10 (persona paths P14): the person first, the 업무 optional
         g = InsetGroup()
+        self.who = QComboBox()
+        self.who.currentIndexChanged.connect(lambda _: self._enable())
+        g.add_row("받는 사람", self.who, expand=True)
         self.work = QComboBox()
         self.work.currentIndexChanged.connect(lambda _: self._target())
-        g.add_row("업무", self.work, expand=True)
+        g.add_row("업무 (선택)", self.work, expand=True)
         self.to = QLabel()
+        self.to.setObjectName("muted")
         self.to.setWordWrap(True)
-        g.add_row("받는 사람", self.to, expand=True)
+        g.add_row("", self.to, expand=True)
         lay.addWidget(g)
         lay.addWidget(inset_title("내용"))
         self.memo = QPlainTextEdit()
@@ -87,12 +93,42 @@ class RequestCompose(QWidget):
         lay.addStretch(1)
         self._people: dict[str, list[str]] = {}
 
+    ALL = "\x00all"  # 받는 사람 = every person of the chosen 업무
+
+    def focus_first(self) -> None:
+        self.who.setFocus()
+        self.who.showPopup()
+
+    def recipients(self) -> list[str]:
+        who = self.who.currentData() or ""
+        if who == self.ALL:
+            return list(self._people.get(self.work.currentData() or "", []))
+        return [who] if who else []
+
+    def _fill_who(self) -> None:
+        cur = self.who.currentData() or ""
+        wid = self.work.currentData() or ""
+        mine = self.page.lab_names() if callable(getattr(self.page, "lab_names", None)) else []
+        self.who.blockSignals(True)
+        self.who.clear()
+        self.who.addItem("사람을 고르세요", "")
+        if wid and self._people.get(wid):
+            self.who.addItem(f"이 업무 담당자 모두 ({', '.join(self._people[wid])})", self.ALL)
+            self.who.insertSeparator(self.who.count())
+        for n in mine:
+            self.who.addItem(n, n)
+        i = self.who.findData(cur) if cur and cur != self.ALL else -1
+        if i < 0 and wid and self._people.get(wid):
+            i = self.who.findData(self.ALL)  # picking a 업무 first still sends to its people
+        self.who.setCurrentIndex(max(0, i))
+        self.who.blockSignals(False)
+
     def fill(self, targets: list[tuple[W.WorkProject, list[str]]], select: str = "") -> None:
         cur = select or self.work.currentData() or ""
         self.work.blockSignals(True)
         self.work.clear()
         self._people = {}
-        self.work.addItem("업무를 고르세요", "")
+        self.work.addItem("업무 없이", "")
         group = None
         for p, people in targets:
             g = "담당" if p.kind == "owner" else "당번 · 마일스톤"
@@ -108,18 +144,19 @@ class RequestCompose(QWidget):
 
     def _target(self) -> None:
         wid = self.work.currentData() or ""
+        self._fill_who()
         people = self._people.get(wid, [])
-        self.to.setText(", ".join(people) if wid else "업무를 고르면 자동으로 정해져요")
-        if wid and not people:
-            self.to.setText("담당자가 없어요 · 업무 탭에서 먼저 정해 주세요")
+        self.to.setText(f"이 업무 담당: {', '.join(people)}" if people else
+                        ("이 업무에는 담당자가 없어요 · 받는 사람을 직접 고르세요" if wid else
+                         "업무를 고르면 그 업무의 요청으로 함께 보여요"))
+        self.to.setVisible(bool(wid))
         self._enable()
 
     def _enable(self) -> None:
-        wid = self.work.currentData() or ""
-        self.send.setEnabled(bool(wid and self._people.get(wid) and self.memo.toPlainText().strip()))
+        self.send.setEnabled(bool(self.recipients() and self.memo.toPlainText().strip()))
 
     def _send(self) -> None:
-        if self.page.send(self.work.currentData() or "", self.memo.toPlainText()):
+        if self.page.send(self.work.currentData() or "", self.memo.toPlainText(), self.recipients()):
             self.memo.clear()
 
 
@@ -132,19 +169,14 @@ class RequestsPage(QWidget):
         self.filter = "all"
         root = QVBoxLayout(self)
         m = tokens.space("margin")
-        root.setContentsMargins(m, tokens.space("space-2"), m, m)
+        root.setContentsMargins(m, m, m, m)  # the canvas top: PageHeader at the window margin
         root.setSpacing(tokens.space("space-2"))
-        head = QHBoxLayout()
-        t = QLabel("업무 요청")
-        t.setObjectName("pageTitle")
-        head.addWidget(t)
-        self.sub = QLabel()
-        self.sub.setObjectName("muted")
-        head.addWidget(self.sub, 1)
+        self.header = PageHeader("업무 요청")
         self.seg = Segmented(FILTERS)
         self.seg.changed.connect(self.set_filter)
-        head.addWidget(self.seg)
-        root.addLayout(head)
+        self.header.add_filter(self.seg)  # second row: the view switch never hides the meta
+        root.addWidget(self.header)
+        root.addSpacing(tokens.space("space-1"))
         card = QFrame()
         card.setObjectName("card")
         cl = QVBoxLayout(card)
@@ -161,14 +193,12 @@ class RequestsPage(QWidget):
         for c in (0, 1, 3, 4, 5, 6):
             hh.setSectionResizeMode(c, QHeaderView.ResizeToContents)
         cl.addWidget(self.table)
-        self.empty = QLabel()
-        self.empty.setObjectName("muted")
-        self.empty.setAlignment(Qt.AlignCenter)
+        self.empty = EmptyState("square.and.pencil")
         cl.addWidget(self.empty)
         root.addWidget(card, 1)
         foot = QLabel("요청은 업무 파일의 ‘요청’ 탭에 저장되고 웹앱과 같이 봐요 · 받은 사람이 확인을 누르면 "
                       "보낸 사람에게 ‘확인함’으로 보여요")
-        foot.setObjectName("muted")
+        foot.setObjectName("sectionFooter")
         foot.setWordWrap(True)
         root.addWidget(foot)
 
@@ -201,11 +231,11 @@ class RequestsPage(QWidget):
         reqs = self.ctrl.requests()
         waiting = sum(1 for r in reqs if is_to(r, name) and not r.acked)
         if self.ctrl.board is None:
-            self.sub.setText("Google Drive 위치 세트를 열면 쓸 수 있습니다")
+            self.header.set_meta("Google Drive 위치 세트를 열면 쓸 수 있습니다")
         elif not name:
-            self.sub.setText("설정에서 ‘보내는 사람 이름’을 정하면 나에게 온 요청을 따로 봐요")
+            self.header.set_meta("사이드바 맨 위 이름에서 사용자를 정하면 나에게 온 요청을 따로 봐요")
         else:
-            self.sub.setText(f"{name}님에게 온 요청 중 확인 전 {waiting}")
+            self.header.set_meta(f"{name}님에게 온 요청 중 확인 전 {waiting}")
         rows = filtered(reqs, self.filter, name)
         for i in range(self.table.rowCount()):
             old = self.table.cellWidget(i, len(COLS))
@@ -215,14 +245,13 @@ class RequestsPage(QWidget):
         self.table.setRowCount(len(rows))
         muted = tokens.text("label-secondary")
         for i, r in enumerate(rows):
-            vals = [r.date[5:16].replace("-", "/"), r.work, r.memo.replace("\n", " "), r.sender, ", ".join(r.to),
+            vals = [r.date[5:16].replace("-", "/"), r.work or "—", r.memo.replace("\n", " "), r.sender, ", ".join(r.to),
                     "확인함" if r.acked else "확인 전"]
             for c, v in enumerate(vals):
-                it = QTableWidgetItem(v)
+                it = status_item(v, "green" if r.acked else "blue") if c == 5 else QTableWidgetItem(v)
                 if c == 2:
                     it.setToolTip(r.memo)
                 if c == 5:
-                    it.setForeground(tokens.text("green" if r.acked else "accent"))
                     if r.acked and r.ack_by:
                         it.setToolTip(f"{r.ack_by} · {r.ack_at}")
                 elif r.acked:
@@ -235,13 +264,13 @@ class RequestsPage(QWidget):
                 self.table.setCellWidget(i, len(COLS), b)
         self.table.setVisible(bool(rows))
         self.empty.setVisible(not rows)
-        self.empty.setText({"to": "나에게 온 요청이 없어요.", "from": "보낸 요청이 없어요."}.get(
-            self.filter, "아직 요청이 없어요. 오른쪽에서 업무를 골라 보내 보세요."))
+        self.empty.set({"to": "나에게 온 요청이 없어요", "from": "보낸 요청이 없어요"}.get(self.filter, "아직 요청이 없어요"),
+                       "" if self.filter in ("to", "from") else "오른쪽에서 업무를 골라 보내 보세요.")
 
-    def send(self, work_id: str, memo: str) -> bool:
+    def send(self, work_id: str, memo: str, to: list[str] | None = None) -> bool:
         name = me()
         if not name:
             from PySide6.QtWidgets import QMessageBox
-            QMessageBox.information(self, "업무 요청", "설정에서 ‘보내는 사람 이름’을 먼저 정해 주세요.")
+            QMessageBox.information(self, "업무 요청", "앱 이름 줄을 눌러 ‘사용자 바꾸기…’로 누구인지 먼저 정해 주세요.")
             return False
-        return self.ctrl.send_request(name, work_id, memo) is not None
+        return self.ctrl.send_request(name, work_id, memo, to) is not None

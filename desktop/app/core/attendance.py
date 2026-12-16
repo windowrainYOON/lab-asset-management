@@ -291,8 +291,15 @@ def late_leave(m: Month, d: date, person: str, settings: AttendanceSettings) -> 
     return d.weekday() in settings.workdays and nxt.weekday() in settings.workdays
 
 
-def status(value: Any, settings: AttendanceSettings, excused: bool = False) -> str:
-    """'late' | 'excused' (late, but the day before was a late leave) | 'ontime' | 'text' | 'none'."""
+def status(value: Any, settings: AttendanceSettings, excused: bool = False, leave: str = "") -> str:
+    """'late' | 'excused' (late, but the day before was a late leave) | 'ontime' | 'text' | 'none',
+    or, from a 휴가 event in the calendar: 'leave' (연차: counted as 휴가, not a workday) and
+    'halfday' (오전 반차: counted as 출근 and never late, with or without a clock-in).
+    오후 반차 changes nothing: the usual rules apply in the morning."""
+    if leave == "full":
+        return "leave"
+    if leave == "am":
+        return "halfday"
     if isinstance(value, time):
         if settings.is_late(value):
             return "excused" if excused else "late"
@@ -302,10 +309,14 @@ def status(value: Any, settings: AttendanceSettings, excused: bool = False) -> s
     return "none"
 
 
-def day_status(m: Month, d: date, person: str, settings: AttendanceSettings) -> str:
+def day_status(m: Month, d: date, person: str, settings: AttendanceSettings, leaves: dict | None = None) -> str:
     v = m.get(d, person)
     late = isinstance(v, time) and settings.is_late(v)
-    return status(v, settings, late and late_leave(m, d - timedelta(days=1), person, settings))
+    leave = (leaves or {}).get((d, person), "")
+    return status(v, settings, late and late_leave(m, d - timedelta(days=1), person, settings), leave)
+
+
+PRESENT = ("late", "ontime", "excused", "halfday")
 
 
 @dataclass
@@ -315,20 +326,30 @@ class PersonStats:
     late: int = 0
     ontime: int = 0
     excused: int = 0                       # late, but after a late leave (counted as ontime)
+    leave: int = 0                         # 연차 days (휴가): not workdays, not absences
+    halfday: int = 0                       # 오전 반차 days (counted as 출근, never late)
     avg_in: time | None = None
     late_days: list[tuple[date, time]] = field(default_factory=list)
 
 
 def person_stats(m: Month, person: str, settings: AttendanceSettings, holidays: dict, excluded: dict,
-                 today: date) -> PersonStats:
+                 today: date, leaves: dict | None = None) -> PersonStats:
     st = PersonStats()
     mins = []
     for d in m.dates():
         if d > today or not day_info(d, settings, holidays, excluded).workday:
             continue
-        st.workdays += 1
         v = m.get(d, person)
-        s = day_status(m, d, person, settings)
+        s = day_status(m, d, person, settings, leaves)
+        if s == "leave":
+            st.leave += 1
+            continue
+        st.workdays += 1
+        if s == "halfday":
+            st.present += 1
+            st.ontime += 1
+            st.halfday += 1
+            continue
         if s in ("late", "ontime", "excused"):
             st.present += 1
             mins.append(v.hour * 60 + v.minute)
@@ -353,11 +374,13 @@ class DaySummary:
     away: list[str] = field(default_factory=list)      # 휴가 / 출장 …
 
 
-def day_summary(m: Month, d: date, settings: AttendanceSettings) -> DaySummary:
+def day_summary(m: Month, d: date, settings: AttendanceSettings, leaves: dict | None = None) -> DaySummary:
     out = DaySummary()
     for p in m.people:
-        s = day_status(m, d, p, settings)
-        if s in ("late", "ontime", "excused"):
+        s = day_status(m, d, p, settings, leaves)
+        if s == "leave":
+            out.away.append(p)
+        elif s in PRESENT:
             out.present.append(p)
             if s == "late":
                 out.late.append(p)
@@ -368,8 +391,112 @@ def day_summary(m: Month, d: date, settings: AttendanceSettings) -> DaySummary:
     return out
 
 
-def month_late_total(m: Month, settings: AttendanceSettings, holidays: dict, excluded: dict, today: date) -> int:
-    return sum(person_stats(m, p, settings, holidays, excluded, today).late for p in m.people)
+def month_late_total(m: Month, settings: AttendanceSettings, holidays: dict, excluded: dict, today: date,
+                     leaves: dict | None = None) -> int:
+    return sum(person_stats(m, p, settings, holidays, excluded, today, leaves).late for p in m.people)
+
+
+# ---- work hours: 퇴근 − 출근 (lunch not taken off) -------------------------------------------
+def work_minutes(m: Month, d: date, person: str) -> int | None:
+    """Minutes from clock-in to clock-out on d (a next-dawn clock-out counts), None without both."""
+    t_in, t_out = m.get_any(d, person), m.get_out(d, person)
+    if not isinstance(t_in, time) or t_out is None:
+        return None
+    span = _mins(t_out) - _mins(t_in)
+    return span + 1440 if span < 0 else span
+
+
+@dataclass
+class HourStats:
+    total: int = 0                     # minutes, over the days with both times
+    days: int = 0
+    no_out: int = 0                    # clock-in but no clock-out (today not counted)
+    avg_in: int | None = None          # minutes after midnight
+    avg_out: int | None = None         # may pass 1440 (next dawn)
+
+    @property
+    def avg(self) -> int | None:
+        return round(self.total / self.days) if self.days else None
+
+
+def hour_stats(m: Month, person: str, today: date, until_day: int | None = None) -> HourStats:
+    """The month's hours up to today (or up to day `until_day` of the month)."""
+    st = HourStats()
+    ins, outs = [], []
+    for d in m.dates():
+        if d > today or (until_day is not None and d.day > until_day):
+            continue
+        w = work_minutes(m, d, person)
+        if w is None:
+            if isinstance(m.get(d, person), time) and d < today:
+                st.no_out += 1
+            continue
+        st.total += w
+        st.days += 1
+        t_in = _mins(m.get(d, person))
+        ins.append(t_in)
+        outs.append(t_in + w)
+    if ins:
+        st.avg_in, st.avg_out = round(sum(ins) / len(ins)), round(sum(outs) / len(outs))
+    return st
+
+
+def day_minutes(book: Book, d: date, person: str) -> int | None:
+    m = book.month(month_key(d))
+    return work_minutes(m, d, person) if m is not None and person in m.people else None
+
+
+def week_totals(book: Book, person: str, last: date, weeks: int = 8) -> list[tuple[date, int]]:
+    """(Monday, minutes) for the `weeks` weeks ending with the week of `last`, oldest first."""
+    mon = last - timedelta(days=last.weekday())
+    out = []
+    for i in range(weeks - 1, -1, -1):
+        start = mon - timedelta(weeks=i)
+        days = [start + timedelta(days=k) for k in range(7)]
+        out.append((start, sum(day_minutes(book, d, person) or 0 for d in days if d <= last)))
+    return out
+
+
+def year_days(book: Book, person: str, today: date) -> tuple[date, dict[date, Any]]:
+    """The first Monday of a 53-week grid ending with today's week, and per day:
+    minutes (int), 'open' (clock-in without clock-out), 'away' (a word like 휴가), or nothing."""
+    first = today - timedelta(days=today.weekday()) - timedelta(weeks=52)
+    days: dict[date, Any] = {}
+    d = first
+    while d <= today:
+        m = book.month(month_key(d))
+        if m is not None and person in m.people:
+            w = work_minutes(m, d, person)
+            v = m.get(d, person)
+            if w is not None:
+                days[d] = w
+            elif isinstance(v, time):
+                days[d] = "open"
+            elif v:
+                days[d] = "away"
+        d += timedelta(days=1)
+    return first, days
+
+
+def hours_text(minutes: int | None) -> str:
+    if minutes is None:
+        return "—"
+    return f"{minutes // 60}시간 {minutes % 60}분"
+
+
+def clock_text(minutes: int | None) -> str:
+    if minutes is None:
+        return "—"
+    m = minutes % 1440
+    return f"{m // 60:02d}:{m % 60:02d}"
+
+
+def hours_level(minutes: int | None) -> int:
+    """0 none · 1 under 8 h · 2 8–9.5 · 3 9.5–11 · 4 11 h and more."""
+    if not minutes:
+        return 0
+    h = minutes / 60
+    return 1 if h < 8 else 2 if h < 9.5 else 3 if h < 11 else 4
 
 
 # ---- calendar: holidays and excluded events -------------------------------------------
@@ -412,6 +539,14 @@ def _event_days(ev) -> list[date]:
 
 def load_calendar_days(calendar_setting: dict | None, start: date, end: date) -> tuple[dict, dict, list[str]]:
     """(holidays, excluded, errors) for start..end (inclusive), read from Google Calendar."""
+    h, e, _leaves, errs = load_calendar_info(calendar_setting, start, end, [])
+    return h, e, errs
+
+
+def load_calendar_info(calendar_setting: dict | None, start: date, end: date,
+                       members: list[dict]) -> tuple[dict, dict, dict, list[str]]:
+    """(holidays, excluded, leaves, errors): leaves = {(day, person): 'full'|'am'|'pm'} from 휴가 events."""
+    from .people import leaves_from_events
     from ..integrations import gcalendar
 
     t0 = datetime(start.year, start.month, start.day)
@@ -428,7 +563,7 @@ def load_calendar_days(calendar_setting: dict | None, start: date, end: date) ->
         errors.append(f"대한민국 공휴일: {err}")
     events, errs = gcalendar.list_all(gcalendar.selected_calendars(calendar_setting), t0, t1)
     errors += errs
-    return holidays, excluded_from_events(events), errors
+    return holidays, excluded_from_events(events), leaves_from_events(events, members), errors
 
 
 # ---- the sheet -------------------------------------------------------------------------
@@ -501,6 +636,20 @@ class AttendanceStore:
         self.rev = ""
         self.book = Book()
         self.error = ""
+        from .synced_file import StartCopy
+        self.start = StartCopy(self.path)
+
+    def load_cached(self) -> bool:
+        """The sheet as of the last sync, without the network. False when not kept."""
+        rev = self.start.rev(self.file_id) if self.remote is not None else ""
+        if not rev:
+            return False
+        try:
+            self.book, self.rev = read_book(self.start.path), rev
+        except Exception:  # noqa: BLE001  damaged copy: read from Drive instead
+            self.start.drop()
+            return False
+        return True
 
     def load(self) -> Book:
         if not self.file_id or self.remote is None:
@@ -509,6 +658,7 @@ class AttendanceStore:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.remote.download(self.file_id, self.path)
         self.book, self.rev = read_book(self.path), rev
+        self.start.keep(self.path, self.file_id, rev)
         return self.book
 
     # board protocol (FolderSession syncs every board)

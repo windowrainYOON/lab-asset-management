@@ -1,18 +1,21 @@
-"""Main window: left sidebar (menu tabs + Common/Personal files + hidden tabs), search bar, pages."""
+"""Main window: left sidebar (app-name row, small search field, menu tabs + Common/Personal
+files + hidden tabs), then the canvas box (page title row with the global capsules, the page)
+and the inspector box. There is no search band (RegionLayout 「검색」, 2026-11-27)."""
 from __future__ import annotations
 
 from pathlib import Path
 
 from .theme import icons, tokens
 from .alerts import confirm_delete
-from PySide6.QtCore import QEvent, Qt, QTimer, QUrl
+from PySide6.QtCore import QEvent, QSize, Qt, QThread, QTimer, QUrl
 from PySide6.QtGui import QAction, QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QCheckBox, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
-    QMainWindow, QMessageBox, QPushButton, QSplitter, QStackedWidget, QVBoxLayout, QWidget,
+    QMainWindow, QMenu, QMessageBox, QPushButton, QSplitter, QToolButton, QVBoxLayout, QWidget,
 )
 
-from ..core import settings
+from ..core import nav_tabs, people, settings
+from ..core.notices import visible
 from ..core.project import FILE_SUFFIX, Project
 from . import cloud as cloud_ui
 from .category_view import CategoryPage
@@ -20,16 +23,18 @@ from .dashboard import DashboardPage
 from .search_view import SearchPage
 from .sequence_view import SequenceView
 from .sidebar import Sidebar, sidebar_width
-from .widgets import InspectorBox, glass_capsule
+from .widgets import CurrentStack, InspectorBox, glass_capsule
+from .window_chrome import SyncLabel, WindowChrome
 
 FILE_FILTER = f"Asset Manager 프로젝트 (*{FILE_SUFFIX})"
 
 # Sequence Map tabs (app/core/nav_tabs.py) and the Drive subfolder each one shows.
 SEQUENCE_GROUPS = {"seq:common": "Common Plasmid", "seq:personal": "Personal Plasmid"}
+SEARCH_CLEAR = 14        # the search field's ✕ (icon-sm)
+SEARCH_CLEAR_INSET = 7   # from the field's end edge
 
 
-# components/Toolbar: the search field is 200 wide; SplitView: content keeps at least 360.
-TOOLBAR_SEARCH_WIDTH = 200
+# SplitView: content keeps at least 360.
 CONTENT_MIN_WIDTH = 360
 
 
@@ -41,6 +46,8 @@ class MainWindow(QMainWindow):
         self.current_category: int | None = None
         self.setWindowTitle("Asset Manager")
         self.resize(1440, 900)
+        # translucent backgrounds and the hidden title bar (설정 → 화면 모양, window_chrome.py)
+        self.chrome = WindowChrome(self)
 
         # Window (components/RegionLayout): Sidebar | Canvas, split by tone and depth, no lines.
         #   sidebar = raised face (background): logo + app name + sidebar toggle, nav tree
@@ -57,25 +64,41 @@ class MainWindow(QMainWindow):
         self.sidebar_btn.setObjectName("chromeIcon")
         self.sidebar_btn.setToolTip("사이드바 숨기기 (⌃⌘S)")
         self.sidebar_btn.clicked.connect(self.toggle_sidebar)
-        self.toolbar_subtitle = QLabel()  # where the data lives, under the app name
+        from .widgets import ElidedLabel
+        self.toolbar_subtitle = ElidedLabel()  # who · where the data lives, under the app name
         self.toolbar_subtitle.setObjectName("brandSubtitle")
         # no controls at the sidebar's bottom edge (components/Sidebar): 구성원 sits in the header
         self.members_btn = icons.set_icon(QPushButton(), "person.crop.circle", "구성원 관리")
-        self.members_btn.setToolTip("구성원 관리… (메일 메뉴에도 있습니다)")
+        self.members_btn.setToolTip("구성원 관리… (설정 › 연구실에도 있습니다)")
         self.members_btn.clicked.connect(self.edit_members)
 
-        # content header (end = most important last): search, refresh, ⚙, cart
+        # the sidebar's small search field (Sidebar 「맨 위」): typing switches the canvas to 검색
         self.search_edit = QLineEdit()
         self.search_edit.setObjectName("globalSearch")
-        self.search_edit.setPlaceholderText("검색 (⌘K)")
-        self.search_edit.setToolTip("이름, Cat#, 위치, 세부 조건, 메모에서 찾습니다")
-        self.search_edit.setClearButtonEnabled(True)
-        self.search_edit.setMinimumWidth(TOOLBAR_SEARCH_WIDTH)
+        self.search_edit.setPlaceholderText("검색")
+        self.search_edit.setToolTip("재고, 주문, 공지, 업무, 일정, 예약, 예산에서 찾습니다 (⌘F) · esc: 보던 화면으로")
+        # our own ✕ (Qt's built-in clear button stuck out past the field's end): only while there is text
+        self.search_edit.setClearButtonEnabled(False)
+        self._before_search = None  # the page to go back to when the search is cleared
         # magnifier at the start of the field (HIG: Search); the text starts gap-tight after it
         self._search_icon = QLabel(self.search_edit)
         self._search_icon.setAttribute(Qt.WA_TransparentForMouseEvents)
         self._search_icon.setPixmap(self._magnifier())
-        self.search_edit.setTextMargins(tokens.space("icon-sm") + tokens.space("gap-tight"), 0, 0, 0)
+        self._search_clear = QToolButton(self.search_edit)
+        self._search_clear.setObjectName("searchClear")
+        self._search_clear.setAutoRaise(True)
+        self._search_clear.setCursor(Qt.PointingHandCursor)
+        self._search_clear.setToolTip("지우기 (esc)")
+        self._search_clear.setAccessibleName("지우기")
+        self._search_clear.setFocusPolicy(Qt.NoFocus)
+        self._search_clear.setFixedSize(SEARCH_CLEAR, SEARCH_CLEAR)
+        self._search_clear.setIconSize(QSize(SEARCH_CLEAR, SEARCH_CLEAR))
+        self._search_clear.setIcon(self._clear_icon())
+        self._search_clear.clicked.connect(self._clear_search)
+        self._search_clear.hide()
+        self.search_edit.textChanged.connect(lambda _: self._sync_search_clear())
+        self.search_edit.setTextMargins(tokens.space("icon-sm") + tokens.space("gap-tight") - 2, 0,
+                                        SEARCH_CLEAR + SEARCH_CLEAR_INSET + 6, 0)
         self.search_edit.setAttribute(Qt.WA_MacShowFocusRect, False)  # the 3px tahoe ring instead
         self.search_edit.installEventFilter(self)
         self.search_edit.returnPressed.connect(self.run_search)
@@ -88,13 +111,17 @@ class MainWindow(QMainWindow):
         self.refresh_btn.clicked.connect(self.sync_folder)
         self.refresh_btn.setVisible(False)
         self.tabs_btn = icons.set_icon(QPushButton(), "gearshape", "설정")
-        self.tabs_btn.setToolTip("설정: 탭 표시 설정… (보기 메뉴에도 있습니다)")
-        self.tabs_btn.clicked.connect(lambda: self.sidebar.edit_tabs())
+        self.tabs_btn.setToolTip("설정… (⌘,)")
+        self.tabs_btn.clicked.connect(lambda: self.open_settings())
         from .mail_ui import Cart
         self.cart = Cart()
         self.cart_btn = icons.set_icon(QPushButton(), "cart", "장바구니")
-        self.cart_btn.setToolTip("장바구니: 담은 품목을 담당자에게 주문 요청 메일로 보냅니다 (메일 메뉴에도 있습니다)")
+        self.cart_btn.setToolTip("장바구니: 담은 품목으로 주문을 만듭니다 (주문 메뉴에도 있습니다)")
         self.cart_btn.clicked.connect(self.open_cart)
+        # 업무 요청 (2026-12-10): out of the sidebar, an icon beside the cart; badge = received, not yet 확인
+        self.req_btn = icons.set_icon(QPushButton(), "tray", "업무 요청")
+        self.req_btn.setToolTip("업무 요청: 받은 요청 · 보낸 요청 · 요청 보내기")
+        self.req_btn.clicked.connect(self._requests_popover)
         # shown in the header only while the sidebar is hidden, so it can come back
         self.show_sidebar_btn = icons.set_icon(QPushButton(), "sidebar.left", "사이드바 보기")
         self.show_sidebar_btn.setObjectName("chromeIcon")
@@ -112,17 +139,8 @@ class MainWindow(QMainWindow):
         holder.setMinimumWidth(CONTENT_MIN_WIDTH)
         hl = QVBoxLayout(holder)
         gap = tokens.space("region-box-gap")
-        hl.setContentsMargins(0, gap, gap, gap)  # 0 on the sidebar side (RegionLayout boxes)
-        hl.setSpacing(gap)
-        # search bar (RegionLayout boxes, user ds19): one long box above the canvas and the
-        # inspector, always shown on every page: list filters, the search field, its scope,
-        # [최신화 · 구성원 · 설정] and the cart
-        self.search_bar = QFrame()
-        self.search_bar.setObjectName("searchBar")
-        sb = QHBoxLayout(self.search_bar)
-        sb.setContentsMargins(tokens.space("space-2"), 0, tokens.space("space-2"), 0)
-        sb.setSpacing(tokens.space("space-2"))
-        hl.addWidget(self.search_bar)
+        hl.setContentsMargins(0, 0, gap, gap)  # 0 on the sidebar side; the top row (52) is the global bar
+        hl.setSpacing(0)
         # canvas box | inspector box, split by a 10-wide unpainted gap (the splitter handle)
         self.box_split = QSplitter(Qt.Horizontal)
         self.box_split.setObjectName("boxSplit")
@@ -136,75 +154,86 @@ class MainWindow(QMainWindow):
         self.box_split.addWidget(self.inspector_box)
         self.box_split.setStretchFactor(0, 1)
         self.box_split.setStretchFactor(1, 0)
+        # RegionLayout '창 폭이 바뀔 때': the inspector keeps its own width at the window's end,
+        # the canvas takes the rest (QSplitter alone leaves a blank strip beside a capped box)
+        self.box_split.installEventFilter(self)
+        self.box_split.splitterMoved.connect(lambda *_a: self.fit_boxes())
+        self.inspector_box.fitted = self.fit_boxes
         ml = QVBoxLayout(main)
         ml.setContentsMargins(0, 0, 0, 0)
         ml.setSpacing(0)
 
-        head = QFrame()
-        head.setObjectName("contentHeader")
-        th = QHBoxLayout(head)
-        th.setContentsMargins(tokens.space("margin"), 0, tokens.space("margin"), 0)
-        th.setSpacing(tokens.space("space-2"))  # toolbar item gap 8
+        # 전역 아이콘 (RegionLayout, 2026-12-01): the window's top row (52, the traffic lights' row)
+        # holds [최신화 · 구성원 · 설정] and the cart at its right end, outside the canvas and the
+        # inspector, at the same spot on every page; the boxes start below it. The canvas title is
+        # each page's own PageHeader (one L1 at the canvas's top-left).
+        bar = QFrame()
+        bar.setObjectName("globalBar")
+        self.global_bar = bar
+        self.content_header = bar  # older name (window_chrome drags the window from it)
+        bar.setFixedHeight(tokens.space("bar-height"))
+        th = QHBoxLayout(bar)
+        th.setContentsMargins(0, 0, 0, 0)
+        th.setSpacing(tokens.space("space-2"))
         th.addWidget(self.show_sidebar_btn)
-        self.header_icon = QLabel()
-        th.addWidget(self.header_icon)
-        self.header_title = QLabel()
-        self.header_title.setObjectName("headerTitle")
-        th.addWidget(self.header_title)
-        dot = QLabel("·")
-        dot.setObjectName("headerMeta")
-        th.addWidget(dot)
-        self.header_meta = QLabel()
-        self.header_meta.setObjectName("headerMeta")
-        th.addWidget(self.header_meta)
         th.addStretch(1)
-        # while a list is shown: its sheet / state Selects and 이 카테고리에서 찾기 beside the search
-        self.list_filters = QWidget()
-        self._lf = QHBoxLayout(self.list_filters)
-        self._lf.setContentsMargins(0, 0, 0, 0)
-        self._lf.setSpacing(tokens.space("space-2"))
-        self.in_category = QCheckBox("이 카테고리에서 찾기")
-        self.in_category.setToolTip("켜면 검색어로 지금 보는 목록만 거릅니다. 끄면 모든 카테고리에서 찾습니다")
-        self.in_category.setChecked(settings.load_settings().get("search_in_category", True))
-        self.in_category.toggled.connect(self._scope_toggled)
-        sb.addWidget(self.search_edit, 1)  # the long field takes the bar's free width
-        sb.addWidget(self.list_filters)
-        sb.addWidget(self.in_category)
-        sb.addWidget(glass_capsule(self.refresh_btn, self.members_btn, self.tabs_btn))
-        sb.addWidget(glass_capsule(self.cart_btn))
-        ml.addWidget(head)
+        th.addWidget(glass_capsule(self.refresh_btn, self.members_btn, self.tabs_btn))
+        th.addWidget(glass_capsule(self.req_btn, self.cart_btn))
+        hl.insertWidget(0, bar)
         from .widgets import CountBadge
-        self.cart_badge = CountBadge(self.cart_btn, self.search_bar)  # how many items are in the cart
+        self.cart_badge = CountBadge(self.cart_btn, bar)  # how many items are in the cart
+        self.req_badge = CountBadge(self.req_btn, bar)    # 업무 요청 to me not yet 확인
 
         self._sequences = None   # SequenceLibrary, read when a Sequence Map tab is opened
-        self.stack = QStackedWidget()
+        self.stack = CurrentStack()  # sized by the page on show, never by the tallest page
         from .work_view import WorkController, WorkPage
         self.work = WorkController(self)
         self.work.parent_widget = self
         self.dashboard = DashboardPage(project, scope="common", work=self.work)
         self.personal_dashboard = DashboardPage(project, scope="personal")
-        for d in (self.dashboard, self.personal_dashboard):
+        # 공용 자산 관리 (sidebar, Common Asset's first row): the common 자산 관리 area for everyone
+        self.common_assets_page = DashboardPage(project, scope="common", briefing=False)
+        for d in (self.dashboard, self.personal_dashboard, self.common_assets_page):
             d.open_category.connect(self.show_category)
             d.open_item.connect(self.show_item)
             d.add_to_cart.connect(self.add_to_cart)
+            d.add_category_requested.connect(lambda d=d: self.add_category(d.scope or "common"))
+            d.assets.changed.connect(  # 자산 관리, the dashboard's third chip
+                lambda: self.sidebar.refresh(self.project, self.current_category, self.sidebar.current_group))
+            d.assets.order_sources = lambda: (
+                (self.session.orders, self.session.order_requests) if getattr(self, "session", None) is not None
+                else (None, None))
         self.category_page = CategoryPage(project)
-        self._lf.addWidget(self.category_page.group_combo)
-        self._lf.addWidget(self.category_page.state_combo)
         self.category_page.filter_cleared.connect(self._filter_cleared)
         self.category_page.structure_changed.connect(self._structure_changed)
         self.category_page.data_changed.connect(lambda: None)
         self.category_page.group_changed.connect(self._group_changed)
         self.category_page.add_to_cart.connect(self.add_to_cart)
+        from .home_view import PersonalHome
+        self.home_page = PersonalHome()
+        self.home_page.set_sources(project, None, self.work)
+        self.home_page.open_tab.connect(self.open_tab)
+        self.home_page.open_notice.connect(self.open_notice)
+        self.home_page.open_order.connect(lambda rid: self.show_orders(rid))
+        self.home_page.open_lane.connect(self.show_order_lane)
+        self.home_page.open_target.connect(self.open_dash_target)
+        self.home_page.home_switch.connect(self.set_home)
+        self.dashboard.open_target.connect(self.open_dash_target)
+        # 2026-12-10: no 통합 | 나 switch — 나의 오늘 and 연구실 대시보드 are two sidebar rows; the start
+        # page is chosen in 설정 › 일반
         self.search_page = SearchPage(project)
         self.search_page.open_item.connect(self.show_item)
         self.search_page.open_record.connect(self.open_record_hit)
         self.search_page.sources = self._search_sources
+        self.search_page.plasmids = self._search_plasmids
         from .notices_view import NoticesPage
         from .schedule_view import SchedulePage
         self.schedule_page = SchedulePage()
         self.schedule_page.set_project(project)
         self.notices_page = NoticesPage()
         self.notices_page.changed.connect(self._notices_changed)
+        self.notices_page.sync_soon.connect(self._notice_sync_soon)
+        self.notices_page.key_source = self._fresh_vote_key
         # 장비 예약 · 주문 · 예산: each its own Excel file of the location set
         from .budget_view import BudgetPage
         from .orders_view import OrdersPage
@@ -217,6 +246,7 @@ class MainWindow(QMainWindow):
         from .attendance_view import AttendancePage
         self.attendance_page = AttendancePage()
         self.attendance_page.create_requested.connect(self.create_attendance)
+        self.attendance_page.leave_requested.connect(self.new_leave)
         self.schedule_page.reservations = lambda: self.session.reservations if self.session else None
         self.schedule_page.open_reservation.connect(self.open_reservation)
         self.dashboard.notice_card.open_notices.connect(self.show_notices)
@@ -228,12 +258,13 @@ class MainWindow(QMainWindow):
         self.dashboard.work_section.open_project.connect(self.show_work)
         from .requests_view import RequestsPage
         self.requests_page = RequestsPage(self.work)
+        self.requests_page.lab_names = lambda: [n for n in people.names(self.project.members()) if n != people.me()]
         self.work_page.request_to.connect(self.show_requests)
         # the 일정 calendar shows the work tasks as its own calendar (업무), edits go back here
         self.schedule_page.work = self.work
         self.schedule_page.open_work.connect(self.show_work)
         self.work.changed.connect(self.schedule_page.work_changed)
-        for page in (self.dashboard, self.personal_dashboard, self.category_page, self.search_page,
+        for page in (self.dashboard, self.personal_dashboard, self.common_assets_page, self.home_page, self.category_page, self.search_page,
                      self.schedule_page, self.notices_page, self.work_page, self.requests_page, self.reservation_page,
                      self.orders_page, self.budget_page, self.attendance_page, *self.sequence_pages.values()):
             self.stack.addWidget(page)
@@ -241,12 +272,18 @@ class MainWindow(QMainWindow):
         self.dashboard.reservation_card.open_equipment.connect(lambda eid: self.show_reservations(eid))
         self.dashboard.order_card.open_tab.connect(self.show_orders)
         self.dashboard.order_card.open_order.connect(lambda rid: self.show_orders(rid))
+        self.dashboard.fee_card.open_tab.connect(self.show_budget)
+        self.budget_page.changed.connect(
+            lambda: self.dashboard.fee_card.set_budget(self.session.budget if self.session else None))
         ml.addWidget(self.stack, 1)
         self.stack.currentChanged.connect(lambda _: self._update_header())
         # the pages' inspectors live in the inspector box beside the canvas box
         for page in (self.category_page, self.schedule_page, self.reservation_page, self.orders_page,
-                     self.budget_page, self.attendance_page, self.search_page, self.requests_page):
+                     self.budget_page, self.attendance_page, self.search_page, self.requests_page,
+                     self.notices_page, self.work_page):
             self.inspector_box.add(page, page.inspector_panel)
+        for page in (self.dashboard, self.personal_dashboard, self.common_assets_page):
+            self.inspector_box.add(page, page.assets.inspector_panel)
         for page in self.sequence_pages.values():
             self.inspector_box.add(page, page.inspector)
         self.stack.currentChanged.connect(lambda _: self.inspector_box.show_for(self.stack.currentWidget()))
@@ -260,9 +297,13 @@ class MainWindow(QMainWindow):
         from .theme import notifier
         notifier.changed.connect(self._theme_changed)
         QShortcut(QKeySequence("Ctrl+K"), self, activated=self.focus_search)
-        self.sync_label = QLabel()
+        self.work.changed.connect(lambda: self.home_page.isVisible() and self.home_page.refresh())
+        self.work.changed.connect(self._update_req_badge)
+        self.work.changed.connect(lambda: self.dashboard.isVisible() and self.dashboard.refresh_viz())
+        self.sync_label = SyncLabel()
         self.sync_label.setObjectName("muted")
         self.statusBar().addPermanentWidget(self.sync_label)
+        self.chrome.install()
         if session is not None:
             self._switch(project, session)
         else:
@@ -270,6 +311,7 @@ class MainWindow(QMainWindow):
             self.work.set_board(self._work_board())
             self.sidebar.refresh(project, None)
             self.show_dashboard()
+            QTimer.singleShot(0, self._ask_user_once)
 
     def project_title(self) -> str:
         if self.session is not None and self.session.location_set is not None and not self.session.location_set.legacy:
@@ -296,20 +338,17 @@ class MainWindow(QMainWindow):
     def _build_menu(self) -> None:
         bar = self.menuBar()
         file_menu = bar.addMenu("파일")
-        self._action(file_menu, "새 프로젝트…", self.new_project, QKeySequence.New)
-        self._action(file_menu, "프로젝트 열기…", self.open_project, QKeySequence.Open)
-        self.recent_menu = file_menu.addMenu("최근 프로젝트")
-        self.recent_menu.aboutToShow.connect(self._fill_recent)
-        self._action(file_menu, "다른 이름으로 저장…", self.save_as, QKeySequence.SaveAs)
-        self._action(file_menu, "샘플 프로젝트 열기", self.open_sample)
+        # 2026-12-10: the old .labproj items (새 프로젝트 · 열기 · 최근 · 다른 이름으로 저장 · 샘플) are gone;
+        # ⌘N makes a new thing in the tab that is open (주문 → 새 주문, 일정 → 새 일정 …)
+        self.new_action = self._action(file_menu, "새로 만들기", self.new_in_tab, QKeySequence.New)
+        file_menu.aboutToShow.connect(self._sync_new_action)
         file_menu.addSeparator()
         self._action(file_menu, "파일 가져오기 (CSV / Excel)…", self.import_file, QKeySequence("Ctrl+I"))
+        self._action(file_menu, "일정표 이미지 가져오기…",
+                     lambda: (self.show_schedule(), self.schedule_page.import_image_file()), QKeySequence("Ctrl+Shift+I"))
         drive_menu = bar.addMenu("Google Drive")
-        self._action(drive_menu, "위치 세트 열기…", self.choose_location_set, QKeySequence("Ctrl+Shift+O"))
-        self.locations_action = self._action(drive_menu, "데이터 위치…", self.edit_locations)
+        self._action(drive_menu, "데이터 파일…", self.choose_location_set, QKeySequence("Ctrl+Shift+O"))
         self._action(drive_menu, "폴더 링크로 연결…", self.connect_cloud)
-        self.fav_menu = drive_menu.addMenu("즐겨찾는 프로젝트")
-        self.fav_menu.aboutToShow.connect(self._fill_favorites)
         drive_menu.addSeparator()
         self.sync_action = self._action(drive_menu, "지금 최신화", self.sync_folder, QKeySequence("Ctrl+R"))
         self.drive_import_action = self._action(drive_menu, "폴더 전체 다시 읽기", self.reload_folder,
@@ -319,22 +358,27 @@ class MainWindow(QMainWindow):
         self.orders_action = self._action(drive_menu, "주문 기록 폴더 연결…", self.set_order_folder)
         self.order_lists_action = self._action(drive_menu, "주문 기록으로 기타·개인 품목 파일 만들기…",
                                                self.make_order_lists)
-        drive_menu.addSeparator()
-        self.webapp_action = self._action(drive_menu, "모바일 웹앱 비밀번호…", self.edit_webapp)
+        self.webapp_action = self._action(drive_menu, "웹앱 재고 찾기 목록 만들기", self.export_stock_index)
         drive_menu.addSeparator()
         self._action(drive_menu, "Google 계정 로그아웃", self.sign_out)
         drive_menu.aboutToShow.connect(self._update_drive_menu)
-        mail_menu = bar.addMenu("메일")
-        self._action(mail_menu, "구성원 관리…", self.edit_members)
-        self._action(mail_menu, "담당자 지정…", lambda: self.edit_owners(None))
-        self._action(mail_menu, "운영 브리핑 메일…", self.edit_briefing)
-        self._action(mail_menu, "장바구니 · 주문 요청…", self.open_cart, QKeySequence("Ctrl+Shift+C"))
+        # 2026-12-10: no 메일 menu any more — 구성원 · 담당자 · 데일리 브리핑 are in 설정 (⌘,), the cart in 주문
+        order_menu = bar.addMenu("주문")
+        self._action(order_menu, "새 주문…", lambda: (self.show_orders(), self.orders_page.new_order()))
+        self._action(order_menu, "장바구니…", self.open_cart, QKeySequence("Ctrl+Shift+C"))
+        order_menu.addSeparator()
+        self._action(order_menu, "주문 탭 열기", self.show_orders)
+        self._action(order_menu, "업무 요청…", self.show_requests)
         edit_menu = bar.addMenu("편집")
         self._action(edit_menu, "Common Asset에 카테고리 추가…", lambda: self.add_category("common"))
         self._action(edit_menu, "Personal Asset에 카테고리 추가…", lambda: self.add_category("personal"))
+        edit_menu.addSeparator()
+        self._action(edit_menu, "보관 위치…", self.edit_places)
+        self._action(edit_menu, "파일 열 맞추기…", self.edit_column_map)
         view_menu = bar.addMenu("보기")
-        self._action(view_menu, "공용 대시보드", self.show_dashboard, QKeySequence("Ctrl+1"))
-        self._action(view_menu, "개인 품목 대시보드", lambda: self.show_dashboard("personal"), QKeySequence("Ctrl+2"))
+        self._action(view_menu, "나의 오늘", self.show_my_day, QKeySequence("Ctrl+1"))
+        self._action(view_menu, "연구실 대시보드", self.show_lab_dashboard, QKeySequence("Ctrl+2"))
+        self._action(view_menu, "개인 자산", lambda: self.show_dashboard("personal"), QKeySequence("Ctrl+3"))
         self._action(view_menu, "탭 표시 설정…", lambda: self.sidebar.edit_tabs())
         # the sidebar can be hidden and brought back three ways: toolbar button, menu, shortcut
         self._action(view_menu, "사이드바 보기/숨기기", self.toggle_sidebar, QKeySequence("Ctrl+Meta+S"))
@@ -348,8 +392,65 @@ class MainWindow(QMainWindow):
                 a.setCheckable(True)
                 self._look_actions.append((a, kind, key))
             look.addSeparator()
+        self._action(look, "화면 모양 설정…", self.edit_appearance)
         look.aboutToShow.connect(self._sync_look_menu)
+        prefs = self._action(view_menu, "설정…", self.open_settings, QKeySequence("Ctrl+,"))
+        prefs.setMenuRole(QAction.PreferencesRole)  # macOS: in the app menu
         self._action(view_menu, "통합 검색", self.focus_search, QKeySequence("Ctrl+F"))
+
+    def open_settings(self, tab: str = "general") -> None:
+        """설정 (⌘,): 일반 · 연구실 · 데이터 · 알림 · 웹앱 in one window (2026-12-10)."""
+        from .settings_window import SettingsWindow
+        dlg = getattr(self, "_settings_win", None)
+        if dlg is None:
+            dlg = self._settings_win = SettingsWindow(self)
+        dlg.show_tab(tab if isinstance(tab, str) else "general")
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
+
+    # ---- ⌘N: the open tab's 새 … (2026-12-10) ----
+    def _new_target(self):
+        """(label, action) for the page on screen, or None."""
+        page = self.stack.currentWidget()
+        if page is self.orders_page:
+            return "새 주문", lambda: self.orders_page.new_order()
+        if page is self.schedule_page:
+            return "새 일정", lambda: self.schedule_page.new_event()
+        if page is self.notices_page:
+            return "새 공지", lambda: self.notices_page.new_notice()
+        if page is self.work_page:
+            return "새 당번 업무", lambda: self.work_page.new_project("rotation")
+        if page is self.reservation_page:
+            return "새 장비", lambda: self.reservation_page.add_equipment()
+        if page is self.category_page and self.category_page.category_id is not None:
+            return "새 항목", lambda: self.category_page.add_item()
+        if page in (self.common_assets_page, self.personal_dashboard, self.dashboard):
+            return "새 자산", lambda: page.assets.add_asset()
+        if page is self.requests_page:
+            return "새 업무 요청", lambda: self.requests_page.compose.focus_first()
+        return None
+
+    def _sync_new_action(self) -> None:
+        t = self._new_target()
+        self.new_action.setText(t[0] if t else "새로 만들기")
+        self.new_action.setEnabled(t is not None)
+
+    def new_in_tab(self) -> None:
+        t = self._new_target()
+        if t is not None:
+            t[1]()
+
+    def edit_appearance(self) -> None:
+        """설정 → 화면 모양 (non-modal: the window behind it changes as you go)."""
+        from .appearance_dialog import AppearanceDialog
+        dlg = getattr(self, "_appearance_dlg", None)
+        if dlg is None:
+            dlg = self._appearance_dlg = AppearanceDialog(self.chrome, self)
+        dlg._load()
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
 
     def changeEvent(self, event) -> None:
         super().changeEvent(event)
@@ -360,60 +461,35 @@ class MainWindow(QMainWindow):
         show = not self.sidebar.isVisible()
         self.sidebar.setVisible(show)
         self.show_sidebar_btn.setVisible(not show)
+        self.chrome.sidebar_toggled()
 
-    HEADER_ICONS = {"dash:common": "square.grid.2x2", "dash:personal": "person", "schedule": "calendar",
+    HEADER_ICONS = {"dash:me": "person.crop.circle", "dash:common": "square.grid.2x2", "dash:personal": "person", "schedule": "calendar",
                     "work": "checkmark.circle", "requests": "square.and.pencil", "notices": "bell",
                     "reservations": "clock", "orders": "shippingbox", "budget": "wonsign", "attendance": "alarm",
                     "seq:common": "scissors", "seq:personal": "scissors"}
 
+    def place_name(self) -> str:
+        """Where the data lives, for the end of every page's meta line (PageHeader)."""
+        if self.session is not None:
+            ls = getattr(self.session, "location_set", None)
+            if ls is not None and not getattr(ls, "legacy", True):
+                return ls.name
+            return self.session.name
+        return getattr(self.project, "name", "") or ""
+
     def _update_header(self) -> None:
-        """Content header: the page's symbol and name · where the data lives."""
+        """No title row of the window's own: each page's PageHeader is the one title (top-left of
+        the canvas); this keeps the place name in their meta and the 통합 | 나 switch in step."""
         page = self.stack.currentWidget()
-        key, title = None, ""
-        if page is self.dashboard:
-            key, title = "dash:common", "공용 대시보드"
-        elif page is self.personal_dashboard:
-            key, title = "dash:personal", "개인 품목 대시보드"
-        elif page is self.schedule_page:
-            key, title = "schedule", "일정"
-        elif page is self.notices_page:
-            key, title = "notices", "공지사항"
-        elif page is self.work_page:
-            key, title = "work", "업무"
-        elif page is self.requests_page:
-            key, title = "requests", "업무 요청"
-        elif page is self.reservation_page:
-            key, title = "reservations", "장비 예약"
-        elif page is self.orders_page:
-            key, title = "orders", "주문"
-        elif page is self.budget_page:
-            key, title = "budget", "예산"
-        elif page is self.attendance_page:
-            key, title = "attendance", "출퇴근 기록"
-        elif page in self.sequence_pages.values():
-            key = next(k for k, v in self.sequence_pages.items() if v is page)
-            title = SEQUENCE_GROUPS[key]
-        elif page is self.search_page:
-            title = "통합 검색"
-        elif page is self.category_page:
-            cat = self.project.category(self.current_category) if self.current_category else None
-            title = cat.name if cat else ""
-        symbol = self.HEADER_ICONS.get(key, "magnifyingglass" if page is self.search_page else "list.bullet")
-        self.header_icon.setPixmap(icons.pixmap(
-            symbol, tokens.text("label-secondary", "region-canvas", large=True), size=tokens.space("icon-md")))
-        self.header_title.setText(title)
-        self.header_meta.setText(self.project_title())
-        # list filters and 이 카테고리에서 찾기 only while a list is shown; elsewhere just search
-        listing = page is self.category_page
-        was = getattr(self, "_was_listing", False)
-        self.list_filters.setVisible(listing)
-        self.in_category.setVisible(listing)
-        if listing != was and self.in_category.isChecked():
-            self.search_edit.clear()  # the text was a filter of the other screen
-            self.category_page.set_text_filter("")
-        self.search_edit.setPlaceholderText("이 카테고리에서 찾기" if listing and self.in_category.isChecked()
-                                            else "검색 (⌘K)")
-        self._was_listing = listing
+        from .widgets import PageHeader
+        PageHeader.set_place(self.place_name())
+        self.home_page.switch.setVisible(False)  # 통합 | 나 retired 2026-12-10 (two sidebar rows)
+        if page is not self.search_page and self.search_edit.text():
+            self.search_edit.blockSignals(True)  # left the search: the text was for it
+            self.search_edit.clear()
+            self.search_edit.blockSignals(False)
+            self._sync_search_clear()
+            self._before_search = None
 
     def _sync_look_menu(self) -> None:
         from . import theme
@@ -426,19 +502,56 @@ class MainWindow(QMainWindow):
         return icons.pixmap("magnifyingglass", tokens.text("label-secondary", "region-canvas", large=True),
                             size=tokens.space("icon-sm"))
 
+    @staticmethod
+    def _clear_icon():
+        return icons.icon("xmark.circle.fill", "label-tertiary", size=SEARCH_CLEAR)
+
+    def _sync_search_clear(self) -> None:
+        self._search_clear.setVisible(bool(self.search_edit.text()))
+
+    def _clear_search(self) -> None:
+        """The field's ✕: the same as esc (clear, back to the screen before the search)."""
+        self.search_edit.clear()
+        self._sync_search_clear()
+        self.run_search()
+
     def eventFilter(self, obj, event):
+        if obj is self.search_edit and event.type() == QEvent.KeyPress and event.key() == Qt.Key_Escape:
+            self._clear_search()
+            return True
         if obj is self.search_edit and event.type() == QEvent.Resize:
             lbl = self._search_icon
             lbl.adjustSize()
-            lbl.move(tokens.space("control-pad"), (obj.height() - lbl.height()) // 2)
+            lbl.move(tokens.space("space-2"), (obj.height() - lbl.height()) // 2)
+            btn = self._search_clear
+            btn.move(obj.width() - SEARCH_CLEAR_INSET - SEARCH_CLEAR, (obj.height() - SEARCH_CLEAR) // 2)
+        if obj is getattr(self, "box_split", None) and event.type() in (QEvent.Resize, QEvent.Show):
+            QTimer.singleShot(0, self.fit_boxes)
         return super().eventFilter(obj, event)
+
+    def fit_boxes(self) -> None:
+        """Inspector box: its own width (within its min–max), flush to the window's end;
+        the canvas box gets everything else."""
+        split = getattr(self, "box_split", None)
+        box = getattr(self, "inspector_box", None)
+        if split is None or box is None or not box.isVisible():
+            return
+        sizes = split.sizes()
+        total = sum(sizes)
+        if total <= 0:
+            return
+        want = max(box.minimumWidth(), min(box.maximumWidth(), sizes[1] or box.minimumWidth()))
+        canvas = max(CONTENT_MIN_WIDTH, total - want)
+        if sizes != [canvas, total - canvas]:
+            split.setSizes([canvas, total - canvas])
 
     def _theme_changed(self) -> None:
         """Repaint what draws its own colors (charts, state colors, sidebar fonts)."""
         self._search_icon.setPixmap(self._magnifier())
+        self._search_clear.setIcon(self._clear_icon())
         self._update_header()
         self.sidebar.refresh(self.project, self.current_category, self.sidebar.current_group)
-        for d in (self.dashboard, self.personal_dashboard):
+        for d in (self.dashboard, self.personal_dashboard, self.common_assets_page):
             d.refresh()
         self.category_page.table.viewport().update()
         self._notices_changed()
@@ -455,7 +568,7 @@ class MainWindow(QMainWindow):
     def _update_drive_menu(self) -> None:
         on = self.session is not None
         for act in (self.sync_action, self.drive_import_action, self.drive_open_action, self.orders_action,
-                    self.order_lists_action, self.locations_action, self.webapp_action):
+                    self.order_lists_action, self.webapp_action):
             act.setEnabled(on)
 
     def _fill_favorites(self) -> None:
@@ -483,8 +596,10 @@ class MainWindow(QMainWindow):
     def open_tab(self, key: str, category_id: int | None = None) -> None:
         if category_id is not None:
             self.show_category(category_id)
+        elif key == nav_tabs.MY_DAY_KEY:
+            self.show_my_day()
         elif key == "dash:common":
-            self.show_dashboard("common")
+            self.show_lab_dashboard()
         elif key == "dash:personal":
             self.show_dashboard("personal")
         elif key == "schedule":
@@ -505,18 +620,278 @@ class MainWindow(QMainWindow):
             self.show_attendance()
         elif key in SEQUENCE_GROUPS:
             self.show_sequences(key)
+        elif key in ("assets:personal", "assets:common"):
+            self.show_assets(key.split(":", 1)[1])
 
     def show_dashboard(self, scope: str = "common") -> None:
+        """scope 'personal' = 개인 자산; otherwise the start page (설정 › 일반 › 시작 화면:
+        나의 오늘 or 연구실 대시보드; not chosen = managers the lab, everyone else 나의 오늘)."""
+        if scope == "personal":
+            self.current_category = None
+            self.sidebar.set_nav("dash:personal")
+            self.personal_dashboard.refresh()
+            self.stack.setCurrentWidget(self.personal_dashboard)
+        elif people.start_page(self.project.members()) == "me":
+            self.show_my_day()
+        else:
+            self.show_lab_dashboard()
+
+    def show_my_day(self) -> None:
+        """나의 오늘: my schedule, 당번, orders, 랩비 … (a shared Mac asks who first)."""
+        if not people.me():
+            if self.project.members() and (people.is_shared() or people.current_user() is None):
+                self.choose_user()
+            if not people.me():
+                self.show_lab_dashboard()
+                return
         self.current_category = None
-        page = self.personal_dashboard if scope == "personal" else self.dashboard
-        self.sidebar.set_nav(f"dash:{'personal' if scope == 'personal' else 'common'}")
-        page.refresh()
+        self._update_home_user()
+        self.sidebar.set_nav(nav_tabs.MY_DAY_KEY)
+        self.stack.setCurrentWidget(self.home_page)
+
+    def show_lab_dashboard(self) -> None:
+        """연구실 대시보드: open to everyone (2026-12-10; it used to be managers only)."""
+        self.current_category = None
+        self.sidebar.set_nav("dash:common")
+        self.dashboard.refresh()
+        self.stack.setCurrentWidget(self.dashboard)
+
+    def show_assets(self, scope: str = "personal") -> None:
+        """The scope's 자산 관리: 개인 품목 대시보드, or 공용 자산 관리 (the common 자산 관리 area
+        without the briefing, open to everyone from the sidebar since 2026-12-09)."""
+        self.current_category = None
+        if scope == "personal":
+            page = self.personal_dashboard
+            self.sidebar.set_nav("dash:personal")
+        else:
+            page = self.common_assets_page
+            self.sidebar.set_nav(nav_tabs.ASSETS_COMMON_KEY)
+        page.set_kind("assets")
         self.stack.setCurrentWidget(page)
+        return page
+
+    def open_dash_target(self, target) -> None:
+        """A 타임라인 bar or 바둑판 cell on a dashboard: open the screen it stands for."""
+        if not isinstance(target, tuple) or not target:
+            return
+        tag = target[0]
+        arg = target[1] if len(target) > 1 else None
+        if tag in ("schedule", "schedule_person"):
+            self.show_schedule()
+            if tag == "schedule" and arg is not None and hasattr(self.schedule_page, "go_date"):
+                self.schedule_page.go_date(arg)
+        elif tag in ("work", "work_person"):
+            self.show_work(arg if tag == "work" and arg else "")
+        elif tag == "requests":
+            self.show_requests()
+        elif tag == "orders":
+            self.show_orders(arg or "")
+        elif tag == "reservations":
+            self.show_reservations(arg or "")
+        elif tag == "assets":
+            _t, scope, kinds, places_, states, title = target
+            page = self.show_assets(scope)
+            a = page.assets
+            a.resume(scope)
+            if scope == "personal":
+                user = people.current_user()
+                from ..core import personal_assets as PA
+                if user and user in PA.owners(self.project, "personal"):
+                    a.set_who(user)
+            if kinds is None and places_ is None and states is None:
+                a.open_cross(title, None, None, None)
+            else:
+                a.open_cross(title, kinds, places_, states)
+
+    def set_home(self, kind: str) -> None:
+        """Old 통합 | 나 signal: now the start page (설정 › 일반)."""
+        people.set_start_page("me" if kind == "personal" else "lab")
+        self.show_dashboard("common")
+
+    def _update_home_user(self) -> None:
+        user = people.current_user() or ""
+        self.home_page.set_sources(self.project, self.session, self.work)
+        self.home_page.set_user(user if user != people.SHARED_USER else "",
+                                people.is_manager(self.project.members(), user))
+        self.home_page.switch.setVisible(False)
+        self.dashboard.set_owner(user or people.SHARED_USER)
+
+    # ---- who uses this Mac ---------------------------------------------------
+    def _ask_user_once(self) -> None:
+        people.migrate_identity(self.project.members())   # the old typed name becomes the user
+        if people.needs_user(self.project.members()):
+            self.choose_user()
+        QTimer.singleShot(0, self._offer_place_cleanup)
+
+    # ---- 보관 위치 (places_ui.py) ----------------------------------------------------------
+    def _place_files(self) -> dict:
+        """This Mac's copy of each file (category id -> path), for the 위치 정리 backup."""
+        s = getattr(self, "session", None)
+        model = getattr(s, "model", None) if s is not None else None
+        if model is None:
+            return {}
+        out = {}
+        for cid, fid in model.cat_file.items():
+            fs = model.files.get(fid)
+            if fs is not None:
+                out[cid] = fs.path
+        return out
+
+    def _places_changed(self) -> None:
+        for d in (self.dashboard, self.personal_dashboard, self.common_assets_page):
+            a = getattr(d, "assets", None)
+            if a is not None and a.isVisible():
+                a.refresh()
+        self.sidebar.refresh(self.project, self.current_category, self.sidebar.current_group)
+
+    def edit_places(self) -> None:
+        """설정 → 보관 위치: the lab's storage places (only the lab head edits them)."""
+        from . import places_ui
+        places_ui.files_provider = self._place_files
+        page = self.stack.currentWidget()
+        scope = "personal" if page is self.personal_dashboard else "common"
+        places_ui.PlacesDialog(self.project, self, scope=scope).exec()
+        self._places_changed()
+
+    def _offer_place_cleanup(self) -> None:
+        """Once per Mac, to the lab head: the 위치 정리 preview while old 위치 text is left."""
+        from . import places_ui
+        places_ui.files_provider = self._place_files
+        if places_ui.offer_cleanup(self, self.project):
+            self._places_changed()
+        self._offer_column_map()
+
+    def _offer_column_map(self) -> None:
+        """Once per new set of files, to the lab head: 파일 열 맞추기 while a file was never matched."""
+        from . import colmap_ui
+        if colmap_ui.offer(self, self.project):
+            self._columns_changed()
+
+    def edit_column_map(self) -> None:
+        """설정 → 파일 열 맞추기: which column of each file is 이름 · 위치 · 날짜 … (랩장만 바꿈)."""
+        from .colmap_ui import ColumnMapDialog
+        if ColumnMapDialog(self.project, self).exec():
+            self._columns_changed()
+
+    def _columns_changed(self) -> None:
+        for d in (self.dashboard, self.personal_dashboard, getattr(self, "common_assets_page", None)):
+            if d is not None:
+                d.refresh()
+        if self.home_page.isVisible():
+            self.home_page.refresh()
+        self.sidebar.refresh(self.project, self.current_category, self.sidebar.current_group)
+
+    def choose_user(self) -> None:
+        from .home_view import UserDialog
+        members = self.project.members()
+        if not members:
+            QMessageBox.information(self, "사용자", "구성원이 아직 없습니다. 구성원 관리에서 먼저 추가해 주세요.")
+            return
+        dlg = UserDialog(members, people.current_user(), self)
+        if not dlg.exec():
+            if people.current_user() is None:
+                people.set_current_user(people.SHARED_USER)  # asked once: do not ask on every launch
+            return
+        people.set_current_user(dlg.choice())
+        self.user_changed()
+
+    def user_changed(self) -> None:
+        """Who uses this Mac changed (name menu, 설정 › 일반): every 'my' view follows."""
+        self.sidebar.refresh(self.project, self.current_category, self.sidebar.current_group)
+        self._update_req_badge()
+        self.schedule_page.cal_list.set_calendars(self.schedule_page._cal_entries(), self.schedule_page._hidden())
+        if self.stack.currentWidget() in (self.dashboard, self.home_page):
+            self.show_dashboard("common")
+        elif self.stack.currentWidget() is self.attendance_page:
+            self.attendance_page.refresh()  # managers see everyone, others their own record
+        self._update_header()
+
+    def brand_subtitle(self) -> str:
+        """The app-name row's second line: who uses the app ⌄ · where the data lives."""
+        me = people.me()
+        where = self.project_title()
+        who = me or ("함께 쓰는 맥" if people.is_shared() else "사용자 정하기")
+        return f"{who} ⌄ · {where}"
+
+    def brand_menu(self, at) -> None:
+        """The app-name row (이름 ⌄): who uses this Mac, 구성원, 설정 (2026-12-10)."""
+        menu = QMenu(self)
+        me = people.me()
+        head = menu.addAction(me or ("여러 사람이 함께 쓰는 맥" if people.is_shared() else "사용자가 정해지지 않았어요"))
+        head.setEnabled(False)
+        menu.addAction("사용자 바꾸기…", self.choose_user)
+        shared = menu.addAction("여러 사람이 함께 쓰기")
+        shared.setCheckable(True)
+        shared.setChecked(people.is_shared())
+        shared.toggled.connect(lambda on: (people.set_current_user(people.SHARED_USER), self.user_changed(),
+                                           self.show_dashboard()) if on else self.choose_user())
+        menu.addSeparator()
+        menu.addAction("구성원…", self.edit_members)
+        menu.addAction("설정…", lambda: self.open_settings())
+        menu.exec(at)
+
+    # ---- 업무 요청 (top bar, 2026-12-10) ----
+    def _received_open(self) -> int:
+        me = people.me()
+        if not me:
+            return 0
+        from .requests_view import is_to
+        return sum(1 for r in self.work.requests() if is_to(r, me) and not r.acked)
+
+    def _update_req_badge(self) -> None:
+        n = self._received_open()
+        self.req_badge.set_count(n)
+        self.req_btn.setAccessibleName(f"업무 요청 · 확인 전 {n}" if n else "업무 요청")
+
+    def _requests_popover(self) -> None:
+        menu = QMenu(self)
+        n = self._received_open()
+        menu.addAction(f"받은 요청{f' · 확인 전 {n}' if n else ''}", lambda: (self.show_requests(), self.requests_page.set_filter("to")))
+        menu.addAction("보낸 요청", lambda: (self.show_requests(), self.requests_page.set_filter("from")))
+        menu.addSeparator()
+        menu.addAction("요청 보내기…", lambda: (self.show_requests(), self.requests_page.compose.focus_first()))
+        menu.exec(self.req_btn.mapToGlobal(self.req_btn.rect().bottomLeft()))
+
+    # ---- 웹앱 재고 찾기 목록 (2026-12-10) ----
+    def export_stock_index(self, quiet: bool = False) -> None:
+        """Write the stock index the web app's 재고 찾기 reads (common + personal items)."""
+        s = self.session
+        if s is None:
+            if not quiet:
+                QMessageBox.information(self, "재고 찾기 목록", "Google Drive 폴더를 열면 만들 수 있어요.")
+            return
+        from ..core import stock_index
+        if quiet:
+            import threading
+            proj, remote = self.project, s.model.remote
+            threading.Thread(target=lambda: self._export_quiet(stock_index, proj, remote), daemon=True).start()
+            return
+        from .cloud import run_blocking
+        try:
+            run_blocking(self, lambda: stock_index.export(self.project, s.model.remote), "재고 찾기 목록을 만드는 중…")
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "재고 찾기 목록", f"만들지 못했습니다.\n{exc}")
+            return
+        self.statusBar().showMessage("웹앱 재고 찾기 목록을 새로 만들었어요", 4000)
+
+    @staticmethod
+    def _export_quiet(stock_index, proj, remote) -> None:
+        try:
+            stock_index.export(proj, remote, notify=False)
+        except Exception:  # noqa: BLE001  never in the way: the manual button shows errors
+            pass
 
     def show_schedule(self) -> None:
         self.current_category = None
         self.sidebar.set_nav("schedule")
         self.stack.setCurrentWidget(self.schedule_page)
+
+    def new_leave(self) -> None:
+        """출퇴근 기록 › 휴가 넣기…: 일정 opens with a new 휴가 for me (a shared Mac asks who first)."""
+        if not people.me():
+            self.choose_user()
+        self.show_schedule()
+        self.schedule_page.new_leave(people.me() or "")
 
     def show_notices(self) -> None:
         self.current_category = None
@@ -570,6 +945,12 @@ class MainWindow(QMainWindow):
         if order_id:
             self.orders_page.open(order_id)
 
+    def show_order_lane(self, lane: str) -> None:
+        """주문 tab, 주문 요청 mode, the table showing one lane (진행 중 · 내 요청 · 들어온 요청)."""
+        self.show_orders()
+        self.orders_page.set_mode("requests")
+        self.orders_page.set_lane(lane)
+
     def show_budget(self) -> None:
         self.current_category = None
         self.sidebar.set_nav("budget")
@@ -612,6 +993,33 @@ class MainWindow(QMainWindow):
             locations.remember_set(s.location_set)
         self.show_attendance()
 
+    def _search_plasmids(self) -> list:
+        """(tab key, "Common"/"Personal", PlasmidSummary) for every Sequence Map plasmid known
+        without reading a file: the open library's summaries, else the index cache on disk."""
+        lib = self._sequences
+        if lib is not None:
+            summaries = list(lib.summaries.values())
+        else:
+            cache_dir = getattr(getattr(self.session, "model", None), "cache_dir", None)
+            if not cache_dir:
+                return []
+            from ..core.sequence.summary import CACHE_NAME, IndexCache
+            path = Path(cache_dir) / CACHE_NAME
+            try:
+                stamp = (str(path), path.stat().st_mtime)
+            except OSError:
+                return []
+            memo = getattr(self, "_plasmid_index", None)
+            if memo is None or memo[0] != stamp:
+                memo = self._plasmid_index = (stamp, list(IndexCache(cache_dir).entries.values()))
+            summaries = memo[1]
+        out = []
+        for s in summaries:
+            key = f"seq:{s.scope}"
+            if key in SEQUENCE_GROUPS:
+                out.append((key, SEQUENCE_GROUPS[key].split()[0], s))
+        return out
+
     def _search_sources(self) -> dict:
         """What 통합 검색 reads besides the inventory."""
         s = self.session
@@ -644,6 +1052,11 @@ class MainWindow(QMainWindow):
             found = next((e for e in self.schedule_page.events if e.id == ev.id), None)
             if found is not None:
                 self.schedule_page.select(found)
+        elif k == "plasmid":  # a Sequence Map plasmid: its tab, then the map itself
+            self.show_sequences(hit.tab)
+            page = self.sequence_pages.get(hit.tab)
+            if page is not None and hit.ref:
+                page.open_plasmid(hit.ref)
         elif k in ("ledger", "fee_round"):
             self.show_budget()
 
@@ -653,12 +1066,33 @@ class MainWindow(QMainWindow):
         self.dashboard.reservation_card.set_board(s.reservations if s else None)
         self.dashboard.order_card.set_board(s.order_requests if s else None)
         self.schedule_page.work_changed()
+        if self.home_page.isVisible():
+            self.home_page.refresh()
+        self._order_badge()
+
+    def _order_badge(self) -> None:  # noqa: D401
+        """The 주문 row's count in the sidebar: new orders for the person using the app."""
+        try:
+            self.sidebar.set_order_count(self._new_orders())
+        except Exception:  # noqa: BLE001  a count is a nicety; never break the window for it
+            pass
+
+    def _new_orders(self) -> int:
+        from ..core import people
+        s = self.session
+        board = s.order_requests if s else None
+        user = people.current_user() or ""
+        if board is None or not user or user == people.SHARED_USER:
+            return 0
+        m = people.member(self.project.members(), user) or {}
+        return len(board.new_for(user, m.get("email", "")))
 
     def _set_record_pages(self) -> None:
         s = self.session
         self.reservation_page.set_board(s.reservations if s else None, self.project)
-        self.orders_page.set_board(s.order_requests if s else None, self.project)
+        self.orders_page.set_board(s.order_requests if s else None, self.project, s.orders if s else None)
         self.budget_page.set_board(s.budget if s else None, self.project)
+        self.dashboard.fee_card.set_budget(s.budget if s else None)
         self._records_changed()
     def show_sequences(self, key: str = "seq:common") -> None:
         """A Sequence Map tab. The maps are read from Drive the first time one is
@@ -812,6 +1246,14 @@ class MainWindow(QMainWindow):
         from .mail_ui import MembersDialog
         if MembersDialog(self.project, self).exec():
             self.sync_label.setText(f"구성원 {len(self.project.members())}명을 저장했습니다")
+            self.schedule_page.cal_list.set_calendars(self.schedule_page._cal_entries(),
+                                                      self.schedule_page._hidden())
+            self._update_header()
+            from .cloud import run_blocking
+            try:  # new members can see and change 전체 미팅 too
+                run_blocking(self, self.schedule_page.share_lab, "전체 미팅 캘린더를 공유하는 중…")
+            except Exception:  # noqa: BLE001
+                pass
 
     def edit_owners(self, cid: int | None) -> None:
         from .mail_ui import OwnersDialog
@@ -826,11 +1268,13 @@ class MainWindow(QMainWindow):
                        sources=self._briefing_sources).exec()
 
     def _briefing_sources(self) -> dict:
-        from ..core.services.briefing_run import today_events
+        from ..core.services.briefing_run import week_events
         s = self.session
-        out = {"events": today_events(self.project)}
+        out = {"events": week_events(self.project)}
         if s is not None:
-            out.update(reservations=s.reservations, work=s.work, order_requests=s.order_requests)
+            out.update(reservations=s.reservations, work=s.work, order_requests=s.order_requests,
+                       notices=visible(s.notices.notices) if s.notices is not None else None,
+                       budget=s.budget, attendance=s.attendance)
         return out
 
     def add_to_cart(self, item_ids: list) -> None:
@@ -846,14 +1290,16 @@ class MainWindow(QMainWindow):
         CartDialog(self.project, self.cart, self, on_sent=self._cart_sent).exec()
         self._update_cart_btn()
 
-    def _cart_sent(self, lines, requester: str, note: str) -> None:
-        """The cart's order request mail went out: one row per item in 주문 요청."""
+    def _cart_sent(self, lines, requester: str, note: str, mailed: bool = True) -> None:
+        """장바구니 → 주문 만들기: one 요청 row per item in 주문 요청 (mailed or not)."""
         board = self.session.order_requests if self.session else None
         if board is None:
+            if not mailed:
+                raise RuntimeError("데이터 폴더가 열려 있지 않아요.")
             return
         from ..core.order_requests import from_cart_lines
         from .orders_view import email_of
-        for req in from_cart_lines(lines, requester, email_of(self.project, requester), note):
+        for req in from_cart_lines(lines, requester, email_of(self.project, requester), note, mailed=mailed):
             board.save(req)
         self.orders_page.refresh()
 
@@ -862,7 +1308,7 @@ class MainWindow(QMainWindow):
         self.cart_badge.set_count(n)
         self.cart_btn.setAccessibleName(f"장바구니 {n}개" if n else "장바구니")
         self.cart_btn.setToolTip((f"장바구니 {n}개 · " if n else "장바구니 · ")
-                                 + "담은 품목을 담당자에게 주문 요청 메일로 보냅니다 (메일 메뉴에도 있습니다)")
+                                 + "담은 품목으로 주문을 만듭니다 (주문 메뉴에도 있습니다)")
 
     def _group_changed(self, group) -> None:
         if self.category_page.category_id is not None:
@@ -937,39 +1383,52 @@ class MainWindow(QMainWindow):
         self.show_category(category_id, item_id)
 
     def focus_search(self) -> None:
+        if self.sidebar.isHidden():
+            self.toggle_sidebar()
         self.search_edit.setFocus()
         self.search_edit.selectAll()
 
     def _list_shown(self) -> bool:
         return self.stack.currentWidget() is self.category_page and self.current_category is not None
 
-    def _scope_toggled(self, on: bool) -> None:
-        data = settings.load_settings()
-        data["search_in_category"] = on
-        settings.save_settings(data)
-        if self._list_shown():
-            self.category_page.set_text_filter(self.search_edit.text().strip() if on else "")
-            self.search_edit.setPlaceholderText("이 카테고리에서 찾기" if on else "검색 (⌘K)")
-            if not on and self.search_edit.text().strip():
-                self.run_search()
-
     def _filter_cleared(self) -> None:
-        if self._list_shown() and self.in_category.isChecked():
-            self.search_edit.clear()
+        pass
 
     def run_search(self) -> None:
+        """Typing switches the canvas to 검색 (범위 preset to the list that was open);
+        clearing it, or esc, goes back to the screen before."""
         text = self.search_edit.text().strip()
-        if self._list_shown() and self.in_category.isChecked():  # filter the list in place
-            self.category_page.set_text_filter(text)
-            return
+        on_search = self.stack.currentWidget() is self.search_page
         if not text:
-            if self.stack.currentWidget() is self.search_page:
-                self.show_dashboard()
+            if on_search:
+                back = self._before_search
+                self._before_search = None
+                if back is not None:
+                    self._restore(back)
+                else:
+                    self.show_dashboard()
             return
-        self.search_page.run(text)
+        if not on_search:
+            cur = self.stack.currentWidget()
+            self._before_search = (cur, self.current_category, self.sidebar.current_key)
+            scope = self.current_category if cur is self.category_page else None
+            self.search_page.run(text, category_id=scope)
+        else:
+            self.search_page.run(text, keep_scope=True)
         self.sidebar.clear_selection()
         self.sidebar.set_nav(None)
         self.stack.setCurrentWidget(self.search_page)
+
+    def _restore(self, back) -> None:
+        page, cid, key = back
+        if page is self.category_page and cid is not None and self.project.category(cid) is not None:
+            self.show_category(cid)
+        elif key:
+            self.open_tab(key)
+        elif page in (self.dashboard, self.home_page):
+            self.show_dashboard()
+        else:
+            self.stack.setCurrentWidget(page)
 
     def _structure_changed(self) -> None:
         if self.category_page.category_id is None:
@@ -1052,7 +1511,7 @@ class MainWindow(QMainWindow):
             session.status_changed.connect(self._sync_status, Qt.UniqueConnection)
             session.remote_changed.connect(self._rebuild_folder, Qt.UniqueConnection)
             session.boards_changed.connect(self._boards_changed, Qt.UniqueConnection)
-        for page in (self.dashboard, self.personal_dashboard, self.category_page, self.search_page,
+        for page in (self.dashboard, self.personal_dashboard, self.common_assets_page, self.category_page, self.search_page,
                      self.schedule_page, self.work_page):
             page.set_project(project)
         self._sequences = None   # a different folder has its own maps
@@ -1068,8 +1527,19 @@ class MainWindow(QMainWindow):
             settings.remember_project(project.path)
         self._show_location()
         self.search_edit.clear()
+        self.home_page.set_sources(project, session, self.work)
         self.sidebar.refresh(project, None)
         self.show_dashboard()
+        self._update_req_badge()
+        if session is not None:   # the web app's 재고 찾기 follows the files just read
+            QTimer.singleShot(8000, lambda: self.session is session and self.export_stock_index(quiet=True))
+        if session is not None:
+            from .mail_ui import migrate_briefing
+            try:
+                migrate_briefing(project)
+            except Exception:  # noqa: BLE001  never block opening the folder
+                pass
+        QTimer.singleShot(0, self._ask_user_once)
 
     # ---- Google Drive ----------------------------------------------------
     def connect_cloud(self) -> None:
@@ -1077,25 +1547,24 @@ class MainWindow(QMainWindow):
         if dlg.exec() and dlg.folder_id:
             self.open_cloud(dlg.folder_id)
 
-    def choose_location_set(self) -> None:
-        from .locations_ui import StartDialog
-        dlg = StartDialog(self)
-        if dlg.exec() and dlg.chosen is not None:
-            self.open_location_set(dlg.chosen)
+    def _settings_menu(self) -> None:
+        menu = QMenu(self)
+        menu.addAction("탭 표시 설정…", self.sidebar.edit_tabs)
+        menu.addAction("데이터 파일…", self.choose_location_set)
+        menu.addAction("보관 위치…", self.edit_places)
+        menu.addAction("파일 열 맞추기…", self.edit_column_map)
+        menu.exec(self.tabs_btn.mapToGlobal(self.tabs_btn.rect().bottomLeft()))
 
-    def edit_locations(self) -> None:
-        """데이터 위치: change where each feature's file is, then read again from there."""
-        from ..core import locations
-        from ..core.locations import LocationSet
-        from .locations_ui import LocationSetDialog
-        if self.session is None:
-            return
-        s = self.session.location_set or LocationSet.legacy_folder(self.session.folder_id, self.session.name)
-        dlg = LocationSetDialog(s, self, client=self.session.client)
-        if not dlg.exec():
-            return
-        locations.remember_set(dlg.result_set)
-        self.open_location_set(dlg.result_set, force=True)
+    def choose_location_set(self) -> None:
+        """데이터 파일: the location sets and each feature's file; open another set or read
+        the open one again after a change."""
+        from .locations_ui import DataFilesDialog
+        cur = self.session.location_set if self.session is not None else None
+        dlg = DataFilesDialog(self, current_id=cur.id if cur is not None else None)
+        if dlg.exec() and dlg.chosen is not None:
+            self.open_location_set(dlg.chosen, force=dlg.reload)
+
+    edit_locations = choose_location_set  # the old 데이터 위치… entry
 
     def open_location_set(self, s, force: bool = False) -> None:
         cur = self.session.location_set if self.session else None
@@ -1126,7 +1595,7 @@ class MainWindow(QMainWindow):
 
     def hidden_tabs_changed(self) -> None:
         """A list was hidden or shown in the sidebar: the dashboards follow."""
-        for page in (self.dashboard, self.personal_dashboard):
+        for page in (self.dashboard, self.personal_dashboard, self.common_assets_page):
             page.refresh()
 
     def edit_webapp(self) -> None:
@@ -1173,6 +1642,8 @@ class MainWindow(QMainWindow):
                     break
         elif page is self.personal_dashboard:
             self.show_dashboard("personal")
+        elif page is self.common_assets_page:
+            self.show_assets("common")
         elif page is self.schedule_page:
             self.show_schedule()
         elif page is self.notices_page:
@@ -1244,6 +1715,22 @@ class MainWindow(QMainWindow):
     def _sync_status(self, text: str) -> None:
         if self.session is not None:
             self.sync_label.setText(f"☁ {text}")
+            if not text.endswith("중…") and "실패" not in text:
+                self.notices_page.synced()
+
+    def _notice_sync_soon(self) -> None:
+        """A vote or a notice was saved: send it now (not at the next 2-minute sync), so the
+        web app sees it at once and a mail goes out on time."""
+        if self.session is not None:
+            QTimer.singleShot(300, self.session.sync_background)
+
+    def _fresh_vote_key(self) -> str:
+        """The anonymous-vote key as it is in the Drive folder's settings file right now."""
+        from ..core.notices import VOTE_SETTING
+        if self.session is None:
+            return ""
+        value = self.session.model.fresh_setting(VOTE_SETTING) or {}
+        return value.get("key", "") if isinstance(value, dict) else ""
 
     def new_project(self) -> None:
         path, _ = QFileDialog.getSaveFileName(self, "새 프로젝트", str(settings.user_data_dir() / f"새 프로젝트{FILE_SUFFIX}"),
@@ -1289,5 +1776,9 @@ class MainWindow(QMainWindow):
                 return
         else:
             settings.remember_project(self.project.path)
+        for t in self.findChildren(QThread):  # calendar reads: a running one aborts the app when freed
+            if t.isRunning():
+                t.quit()
+                t.wait(3000)
         self.project.close()
         super().closeEvent(event)
