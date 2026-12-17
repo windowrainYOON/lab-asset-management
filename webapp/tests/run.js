@@ -925,7 +925,7 @@ test('휴가 넣기: written in my 출퇴근 cell (연차 on work days, 반차 k
   assert.strictEqual(m.days.find(d => d.date === '2026-11-18').cells['가나다'], '13:10 오전 반차');
   assert.ok(!m.days.find(d => d.date === '2026-11-18').late['가나다']);    // never late
 });
-test('재고 찾기: common + my personal items from the desktop index; nobody else\'s; no index → ready false', () => {
+test('재고 찾기: everyone\'s items from the desktop index, my own first; no index → ready false', () => {
   assert.deepStrictEqual(fresh().as('가나다', { action: 'stock.search', q: 'x' }).ready, false);
   const cfg = JSON.parse(JSON.stringify(CONFIG));
   cfg.webapp.stock_index = 'STOCKIDX';
@@ -937,10 +937,10 @@ test('재고 찾기: common + my personal items from the desktop index; nobody e
   const h = fresh({ config: cfg, files: { CATFILE: { name: '항체.xlsx', mime: 'application/vnd.google-apps.spreadsheet' },
                                           STOCKIDX: { name: 'Asset Manager 재고 색인.json', text: JSON.stringify(idx) } } });
   let r = h.as('가나다', { action: 'stock.search', q: 'gfp' });
-  assert.deepStrictEqual(r.items.map(x => x.name + ':' + x.scope), ['GFP plasmid:personal', 'Anti-GFP:common']);
+  assert.deepStrictEqual(r.items.map(x => x.name + ':' + x.scope), ['GFP plasmid:personal', 'GFP mRNA:personal', 'Anti-GFP:common']);
   assert.strictEqual(r.made, '2026-11-11 08:00');
   r = h.as('라마바', { action: 'stock.search', q: 'GFP' });
-  assert.deepStrictEqual(r.items.map(x => x.name), ['GFP mRNA', 'Anti-GFP']);
+  assert.deepStrictEqual(r.items.map(x => x.name), ['GFP mRNA', 'GFP plasmid', 'Anti-GFP']);
   r = h.as('가나다', { action: 'stock.search', q: '' });   // nothing typed: what runs low
   assert.deepStrictEqual(r.items.map(x => x.name), ['GFP plasmid', 'Anti-Actin']);
   assert.deepStrictEqual(h.as('가나다', { action: 'stock.search', q: '-20 actin' }).items.map(x => x.name), ['Anti-Actin']);

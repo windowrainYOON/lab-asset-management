@@ -8,7 +8,9 @@ var DB_TABS_ = {
   '태그': ['태그 UID', '마지막 카운터', '설치 위치', '활성', '처음 찍은 날'],
   '태깅로그': ['일시', '이름', '기기 ID', '태그 UID', '카운터', '결과'],
   '감사로그': ['일시', '이름', '기기 ID', '작업', '파일', '행 ID', '수정 전', '수정 후'],
-  'Google 계정': ['Google 계정', '이름', '연결한 날', '기기 ID']
+  'Google 계정': ['Google 계정', '이름', '연결한 날', '기기 ID'],
+  // stock edits waiting for the Mac that writes them into the Dropbox files (Stock.gs, worker desk.js)
+  '재고 수정': ['ID', '파일', '수정', '누가', '어디서', '언제', '상태', 'Dropbox 값']
 };
 
 function db_() {

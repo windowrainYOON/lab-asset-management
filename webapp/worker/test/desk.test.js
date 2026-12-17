@@ -42,3 +42,10 @@ test('Google links: unlink (any case), rename follows, removed member loses link
   const r = editLinks(rows, { renames: [['가나', '가나다']], removed: ['라마'] });
   assert.deepStrictEqual(r, [['a@x.com', '가나다', 'd1'], ['b@x.com', '가나다', 'd2']]);
 });
+
+import { pickMine, MISSING } from '../src/desk.js';
+test('keeping my edit: over Excel\'s value, or as a new row when its row is gone', () => {
+  const op = { op: 'set', sheet: 'S', row: 4, col: 2, value: '0', old: '1', anchor: [0, 'F-12'] };
+  assert.strictEqual(pickMine(op, '5').force, true);
+  assert.deepStrictEqual(pickMine(op, MISSING), { op: 'append_row', sheet: 'S', values: { 0: 'F-12', 2: '0' } });
+});

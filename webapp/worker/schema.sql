@@ -21,3 +21,8 @@ CREATE TABLE IF NOT EXISTS cache (k TEXT PRIMARY KEY, v TEXT, until INTEGER);
 CREATE TABLE IF NOT EXISTS outbox (id INTEGER PRIMARY KEY, msg TEXT NOT NULL, at TEXT, tries INTEGER NOT NULL DEFAULT 0, error TEXT);
 -- Google refresh token of the lab owner account (Gmail send, Calendar read).
 CREATE TABLE IF NOT EXISTS secrets (k TEXT PRIMARY KEY, v TEXT);
+
+-- Stock files from Dropbox (2026-12-17): the copy every Mac reads (data = the file, base64). Only the Mac
+-- holding the sync lease (props STOCK_LEASE) writes here; edits wait in the db tab '재고 수정'.
+CREATE TABLE IF NOT EXISTS stock_files (
+  id TEXT PRIMARY KEY, name TEXT, folder TEXT, data TEXT NOT NULL, rev TEXT, ver INTEGER NOT NULL DEFAULT 1, synced_at TEXT);
