@@ -13,7 +13,7 @@ export function fakeD1() {
     exec() { return { results: sql.prepare(q).all(...args) }; },
     async all() { await tick(); return this.exec(); },
     async first() { await tick(); return this.exec().results[0] || null; },
-    async run() { await tick(); return this.exec(); }
+    async run() { await tick(); const r = sql.prepare(q).run(...args); return { results: [], meta: { changes: Number(r.changes) } }; }
   });
   return {
     sql,

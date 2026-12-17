@@ -6,7 +6,96 @@
  *      book {book} → {rev, tabs: [{title, sheetId, v, n}]}
  *      batch {book, requests} → {rev}
  *      file {id, name, text} → {} (settings JSON = id config, stock index = id stock, catalog)
+ *
+ * Stock files (Dropbox, 2026-12-17): every Mac reads its copy here; edits wait in the db tab '재고 수정'
+ * until the Mac holding the sync lease writes them into the Dropbox files (desktop core/stock_sync.py).
+ *      stock_list → {files: [{id, name, folder, ver, rev, synced_at}], lease, synced}
+ *      stock_get {id} → {id, name, folder, ver, data (base64)}
+ *      stock_push {file_id, ops} → queue edits (상태 대기)
+ *      stock_pending → {edits: [{id, file_id, op, who, src, at, state, cur}]}
+ *      stock_lease {mac, name} → {granted, lease}: one syncing Mac at a time, for 3 minutes
+ *      stock_put {mac, files, removed, done, conflicts} → the lease holder's sync result
+ *      stock_resolve {id, pick: 'dropbox'|'mine'} → the editor, the file's owner or a manager
  */
+const EDITS_TAB = '재고 수정';
+const EDITS_HEAD = ['ID', '파일', '수정', '누가', '어디서', '언제', '상태', 'Dropbox 값'];
+const EDIT_KEYS = { ID: 'id', '파일': 'file_id', '수정': 'op', '누가': 'who', '어디서': 'src', '언제': 'at', '상태': 'state', 'Dropbox 값': 'cur' };
+const LEASE_MS = 3 * 60 * 1000;
+
+/** Read the edit queue, let change(rows) edit the list of {id, file_id, op (object), who, src, at, state, cur},
+ * and write it back (again on fresh data when someone else wrote first). Returns change's result. */
+export async function changeEdits(env, who, change) {
+  for (let attempt = 0; ; attempt++) {
+    const t = await env.DB.prepare("SELECT grid, ver FROM tabs WHERE book = 'db' AND tab = ?").bind(EDITS_TAB).first();
+    const g = t ? JSON.parse(t.grid) : { v: [EDITS_HEAD.slice()], n: {} };
+    const head = (g.v[0] || []).map(String);
+    for (const h of EDITS_HEAD) if (!head.includes(h)) head.push(h);
+    const rows = g.v.slice(1).filter(r => r.some(c => c !== '' && c !== null)).map(r => {
+      const o = {};
+      head.forEach((h, i) => { if (EDIT_KEYS[h]) o[EDIT_KEYS[h]] = r[i] === undefined || r[i] === null ? '' : String(r[i]); });
+      try { o.op = JSON.parse(o.op || '{}'); } catch (e) { o.op = {}; }
+      return o;
+    });
+    const before = JSON.stringify(rows);
+    const result = await change(rows);
+    if (JSON.stringify(rows) === before) return result;
+    const v = [head].concat(rows.map(o => head.map(h => (EDIT_KEYS[h] === 'op' ? JSON.stringify(o.op) : String(o[EDIT_KEYS[h]] ?? '')))));
+    const at = new Date().toISOString();
+    const st = t
+      ? env.DB.prepare("UPDATE tabs SET grid = ?, ver = ?, updated_at = ?, updated_by = ? WHERE book = 'db' AND tab = ?")
+        .bind(JSON.stringify({ v, n: g.n || {} }), t.ver + 1, at, who, EDITS_TAB)
+      : env.DB.prepare("INSERT INTO tabs (book, tab, pos, grid, ver, updated_at, updated_by) VALUES ('db', ?, (SELECT COALESCE(MAX(pos), -1) + 1 FROM tabs WHERE book = 'db'), ?, 1, ?, ?)")
+        .bind(EDITS_TAB, JSON.stringify({ v, n: {} }), at, who);
+    try { await st.run(); return result; } catch (e) {
+      if (attempt < 4 && /conflict|UNIQUE/.test(String(e && e.message || e))) continue;
+      throw e;
+    }
+  }
+}
+
+export const MISSING = '(행을 못 찾음)';
+/** "Keep my edit": over what Excel wrote, or, when its row is gone, as a new row at the end. */
+export function pickMine(op, cur) {
+  if (cur === MISSING && op.op === 'set' && op.anchor) {
+    return { op: 'append_row', sheet: op.sheet, values: { [op.anchor[0]]: op.anchor[1], [op.col]: op.value } };
+  }
+  return Object.assign({}, op, { force: true });
+}
+
+const cellOf = o => (o.op && o.op.op === 'set' ? [o.file_id, o.op.sheet, o.op.row, o.op.col].join('|') : '');
+
+/** Add edits to the queue; a waiting edit of the same cell takes the new value (its 'old' stays). */
+export function queueEdits(rows, fileId, ops, who, src, at) {
+  const ids = [];
+  for (const op of ops) {
+    const o = { id: crypto.randomUUID().slice(0, 8), file_id: fileId, op, who, src, at, state: '대기', cur: '' };
+    const same = cellOf(o) && rows.find(r => r.state === '대기' && cellOf(r) === cellOf(o));
+    if (same) { same.op = Object.assign({}, op, { old: same.op.old }); same.who = who; same.src = src; same.at = at; ids.push(same.id); }
+    else { rows.push(o); ids.push(o.id); }
+  }
+  return ids;
+}
+
+async function getProp(env, k) {
+  const r = await env.DB.prepare('SELECT v FROM props WHERE k = ?').bind(k).first();
+  return r ? r.v : null;
+}
+
+/** The sync lease: granted when free, run out, or already this Mac's (compare-and-swap on the props row). */
+async function takeLease(env, mac, name) {
+  const now = Date.now();
+  const old = await getProp(env, 'STOCK_LEASE');
+  let cur = null;
+  try { cur = old && JSON.parse(old); } catch (e) { cur = null; }
+  if (cur && cur.mac !== mac && cur.until > now) return { granted: false, lease: cur };
+  const next = { mac, name, until: now + LEASE_MS };
+  const r = old === null
+    ? await env.DB.prepare("INSERT OR IGNORE INTO props (k, v) VALUES ('STOCK_LEASE', ?)").bind(JSON.stringify(next)).run()
+    : await env.DB.prepare("UPDATE props SET v = ? WHERE k = 'STOCK_LEASE' AND v = ?").bind(JSON.stringify(next), old).run();
+  if (!r.meta.changes) return { granted: false, lease: JSON.parse(await getProp(env, 'STOCK_LEASE') || 'null') };
+  return { granted: true, lease: next };
+}
+
 let tokens = new Map();     // access token -> {email, until}
 
 /** The member e-mail of a Google access token made for the desktop app, else ''. */
@@ -239,5 +328,68 @@ export async function desk(request, env) {
       .bind(id, String(body.name || id), text, at).run();
     return json({ ok: true });
   }
+  if (String(body.op || '').startsWith('stock_')) return json(await stockOp(env, body, member, who, at), 200);
   return json({ ok: false, error: 'unknown op', code: 'bad_request' }, 400);
+}
+
+async function stockOp(env, body, member, who, at) {
+  const lease = async () => JSON.parse(await getProp(env, 'STOCK_LEASE') || 'null');
+  if (body.op === 'stock_list') {
+    const files = (await env.DB.prepare('SELECT id, name, folder, ver, rev, synced_at FROM stock_files ORDER BY id').all()).results;
+    return { ok: true, files, lease: await lease(), synced: await getProp(env, 'STOCK_SYNCED') || '' };
+  }
+  if (body.op === 'stock_get') {
+    const f = await env.DB.prepare('SELECT id, name, folder, ver, data FROM stock_files WHERE id = ?').bind(String(body.id || '')).first();
+    return f ? Object.assign({ ok: true }, f) : { ok: false, error: '서버에 없는 재고 파일이에요: ' + body.id, code: 'gone' };
+  }
+  if (body.op === 'stock_push') {
+    const ops = Array.isArray(body.ops) ? body.ops : [];
+    if (!body.file_id || !ops.length) return { ok: false, error: 'no edits', code: 'bad_request' };
+    const ids = await changeEdits(env, who, rows => queueEdits(rows, String(body.file_id), ops, who, 'desktop', at));
+    return { ok: true, ids };
+  }
+  if (body.op === 'stock_pending') {
+    const edits = await changeEdits(env, who, rows => rows.map(r => Object.assign({}, r)));
+    return { ok: true, edits, lease: await lease(), synced: await getProp(env, 'STOCK_SYNCED') || '' };
+  }
+  if (body.op === 'stock_lease') {
+    return Object.assign({ ok: true }, await takeLease(env, String(body.mac || ''), String(body.name || who)));
+  }
+  if (body.op === 'stock_put') {
+    const l = await lease();
+    if (!l || l.mac !== String(body.mac || '') || l.until < Date.now()) return { ok: false, error: '동기화 담당권이 없어요.', code: 'lease' };
+    const st = [];
+    for (const f of body.files || []) {
+      st.push(env.DB.prepare('INSERT INTO stock_files (id, name, folder, data, rev, ver, synced_at) VALUES (?, ?, ?, ?, ?, 1, ?) ' +
+        'ON CONFLICT(id) DO UPDATE SET name = excluded.name, folder = excluded.folder, data = excluded.data, rev = excluded.rev, ' +
+        'ver = stock_files.ver + 1, synced_at = excluded.synced_at')
+        .bind(String(f.id), String(f.name || ''), String(f.folder || ''), String(f.data || ''), String(f.rev || ''), at));
+    }
+    for (const id of body.removed || []) st.push(env.DB.prepare('DELETE FROM stock_files WHERE id = ?').bind(String(id)));
+    st.push(env.DB.prepare("INSERT INTO props (k, v) VALUES ('STOCK_SYNCED', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v").bind(at));
+    await env.DB.batch(st);
+    const done = new Set((body.done || []).map(String));
+    const conflicts = new Map((body.conflicts || []).map(c => [String(c.id), String(c.cur ?? '')]));
+    if (done.size || conflicts.size) {
+      await changeEdits(env, who, rows => {
+        for (let i = rows.length - 1; i >= 0; i--) if (done.has(rows[i].id)) rows.splice(i, 1);
+        for (const r of rows) if (conflicts.has(r.id)) { r.state = '충돌'; r.cur = conflicts.get(r.id); }
+      });
+    }
+    return { ok: true, synced: at };
+  }
+  if (body.op === 'stock_resolve') {
+    const cfg = await env.DB.prepare("SELECT text FROM files WHERE id = 'config'").first();
+    const cats = cfg ? (JSON.parse(cfg.text).categories || {}) : {};
+    return changeEdits(env, who, rows => {
+      const r = rows.find(x => x.id === String(body.id || ''));
+      if (!r || r.state !== '충돌') return { ok: false, error: '이미 정리된 충돌이에요.', code: 'gone' };
+      const owner = ((cats[r.file_id] || {}).owner || {}).name;
+      if (!(member && member.manager) && r.who !== who && owner !== who) return { ok: false, error: '수정한 사람, 파일 담당자, 매니저만 고를 수 있어요.', code: 'rule' };
+      if (body.pick === 'mine') { r.op = pickMine(r.op, r.cur); r.state = '대기'; r.cur = ''; }
+      else rows.splice(rows.indexOf(r), 1);
+      return { ok: true, id: r.id, pick: body.pick === 'mine' ? 'mine' : 'dropbox' };
+    });
+  }
+  return { ok: false, error: 'unknown op', code: 'bad_request' };
 }

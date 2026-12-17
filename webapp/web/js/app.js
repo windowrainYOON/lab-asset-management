@@ -2101,7 +2101,7 @@
     }
   }
 
-  // ---------- 재고 찾기 (2026-12-10): read-only, common + my personal items, from the desktop app's index ----------
+  // ---------- 재고 찾기 (2026-12-10; edits 2026-12-17): everyone's items, from the copy of the Dropbox files ----------
   var stockView = { q: '' };
   function stockScreen() {
     var input = el('input.hig-input.stock-q', { type: 'search', placeholder: '품목, Cat#, 위치로 찾기', value: stockView.q, 'aria-label': '재고 찾기', enterkeyhint: 'search' });
@@ -2113,36 +2113,84 @@
       holder.replaceChildren(spinner());
       api('stock.search', { q: q }).then(function (r) {
         if (my !== seq) return;
-        holder.replaceChildren.apply(holder, stockResult(r, q));
+        holder.replaceChildren.apply(holder, stockResult(r, q, run));
       }, function (e) { if (my === seq) holder.replaceChildren(el('p.empty-note', e.message)); });
     }
     input.addEventListener('input', function () { clearTimeout(timer); timer = setTimeout(run, 350); });
     screen([navbar('재고 찾기', backButton('lab')), el('div.m.stock-bar', input), holder]);
     run();
   }
-  function stockResult(r, q) {
-    if (!r.ready) return [el('p.empty-note', '아직 재고 목록이 없어요.'), footnote('데스크톱 앱이 재고 파일을 읽을 때 웹앱용 목록을 만들어요. 랩장 맥에서 앱을 한 번 열어 주세요.')];
-    var out = [sectionHeader(q ? '찾은 품목' : '부족하거나 떨어진 것', r.total ? r.total + '개' : null)];
+  /** '3분 전' from an ISO time. */
+  function ago(iso) {
+    var min = Math.round((Date.now() - new Date(iso).getTime()) / 60000);
+    if (!(min >= 0)) return '';
+    return min < 1 ? '방금' : min < 60 ? min + '분 전' : min < 1440 ? Math.round(min / 60) + '시간 전' : Math.round(min / 1440) + '일 전';
+  }
+  function stockResult(r, q, again) {
+    if (!r.ready) return [el('p.empty-note', '아직 재고 목록이 없어요.'), footnote('데스크톱 앱이 Dropbox의 재고 파일을 읽으면 목록이 생겨요. 랩 Mac에서 앱을 한 번 열어 주세요.')];
+    var out = [list([row({ icon: 'refresh', color: 'var(--green)', title: r.synced ? 'Dropbox 반영 ' + ago(r.synced) : 'Dropbox 반영 전',
+      detail: r.waiting ? '대기 ' + r.waiting + '건' : '' })]),
+      sectionHeader(q ? '찾은 품목' : '부족하거나 떨어진 것', r.total ? r.total + '개' : null)];
     if (!r.items.length) out.push(el('p.empty-note.sm', q ? '‘' + q + '’에 맞는 품목이 없어요.' : '부족한 품목이 없어요.'));
     else out.push(list(r.items.map(function (x) {
-      var qty = x.out ? status('error', '떨어짐', true) : x.low ? status('warning', '부족 · ' + x.qty + (x.unit || ''), true) : el('span.hig-list__detail.num', (x.qty || '–') + (x.unit || ''));
-      return row({ title: x.name, sub: [x.scope === 'personal' ? '내 개인' : '공용', x.file, x.location, x.cat].filter(Boolean).join(' · '),
-        detail: qty, onclick: function () { stockSheet(x); } });
+      var qty = x.edit && x.edit.state === 'conflict' ? status('warning', '충돌', true)
+        : x.out ? status('error', '떨어짐', true) : x.low ? status('warning', '부족 · ' + x.qty + (x.unit || ''), true)
+        : el('span.hig-list__detail.num', (x.qty || '–') + (x.unit || ''));
+      return row({ title: x.name, sub: [x.scope === 'personal' ? (x.mine ? '내 개인' : '개인 · ' + x.owner) : '공용', x.file, x.location, x.cat].filter(Boolean).join(' · '),
+        detail: qty, trail: x.edit && x.edit.state === 'wait' ? status('info', '대기', true) : null, onclick: function () { stockSheet(x, again); } });
     })));
-    out.push(footnote((r.made ? hm(r.made) ? shortDay(r.made.slice(0, 10)) + ' ' + hm(r.made) + ' 기준 · ' : '' : '') + '수량을 바꾸는 건 데스크톱 앱에서 해요. 다른 사람의 개인 품목은 보이지 않아요.'));
+    out.push(footnote('수량과 ‘다 씀’은 여기서 바꿀 수 있어요. 데스크톱 앱이 켜져 있으면 2분 안에 Dropbox 파일에도 들어가요. 대기 = 아직 Dropbox에 안 들어간 수정 · 충돌 = 같은 칸을 Excel에서도 바꿈'));
     return out;
   }
-  function stockSheet(x) {
-    var body = el('div', list([row({ title: '구분', detail: x.scope === 'personal' ? '내 개인 품목' : '공용' }),
+  function stockSheet(x, again) {
+    var e = x.edit;
+    var conflict = e && e.state === 'conflict';
+    var start = Number(x.qty);
+    var n = isFinite(start) && x.qty !== '' ? start : null;
+    var num = el('span.num', { style: 'min-width:3ch;text-align:center' });
+    var minus = el('button.hig-stepper__btn', { type: 'button', 'aria-label': '하나 빼기', onclick: function () { if (n > 0) { n--; show(); } } }, '−');
+    var plus = el('button.hig-stepper__btn', { type: 'button', 'aria-label': '하나 더하기', onclick: function () { n++; show(); } }, '+');
+    var outSw = el('input.hig-switch', { type: 'checkbox', 'aria-label': '다 씀', checked: !!x.out, onchange: function () { if (outSw.checked) { n = n === null ? null : 0; } show(); } });
+    function show() {
+      num.textContent = n === null ? (x.qty || '–') : n + (x.unit || '');
+      minus.disabled = plus.disabled = conflict || n === null || outSw.checked;
+      outSw.disabled = conflict || !x.ref;
+    }
+    show();
+    var parts = [];
+    if (conflict) {
+      var pick = 'dropbox';
+      var opts = [['dropbox', 'Excel 값 · ' + (e.cur || '(빈칸)'), 'Dropbox'], ['mine', (e.who === store('lab_member') ? '내 수정 · ' : e.who + '의 수정 · ') + e.value, '웹앱 · ' + e.at]];
+      var radios = opts.map(function (o) {
+        var rb = el('input', { type: 'radio', name: 'stockpick', value: o[0], checked: o[0] === pick ? true : null, disabled: e.canPick ? null : true,
+          onchange: function () { pick = o[0]; } });
+        return el('label.drow', rb, el('span.hig-list__text', el('span.hig-list__title', o[1]), el('span.hig-list__subtitle', o[2])));
+      });
+      parts.push(sectionHeader('같은 칸을 Excel에서도 바꿨어요'), el('div.m', el('div.dgroup', radios)),
+        e.canPick ? el('div.m', el('button.hig-button.hig-button--prominent.hig-button--full', { type: 'button', onclick: function () {
+          api('stock.resolve', { id: e.id, pick: pick }).then(function () { toast(pick === 'mine' ? '내 수정을 다시 넣어요' : 'Excel 값을 남겨요'); sh.close(); again(); }, failed);
+        } }, '이 값으로'))
+        : footnote('수정한 사람이나 매니저가 고를 거예요. 그 전까지는 Excel 값이 보여요.'));
+    }
+    parts.push(list([row({ title: '구분', detail: x.scope === 'personal' ? (x.mine ? '내 개인 품목' : '개인 · ' + x.owner) : '공용' }),
       row({ title: '파일', detail: x.file || '–' }), row({ title: '위치', detail: x.location || '–' }),
-      row({ title: '수량', detail: (x.qty || '–') + (x.unit || '') + (x.out ? ' · 떨어짐' : x.low ? ' · 부족' : '') }),
+      row({ title: '수량', trail: el('span', { style: 'display:flex;align-items:center;gap:10px;margin-left:auto' }, num, el('span.hig-stepper', minus, plus)) }),
+      row({ title: '다 씀', trail: el('span', { style: 'margin-left:auto' }, outSw) }),
       x.maker || x.cat ? row({ title: '제조사 · Cat#', detail: [x.maker, x.cat].filter(Boolean).join(' · ') }) : null]),
-      footnote('주문 요청하기를 누르면 품목 이름과 Cat#가 채워진 새 주문 요청이 열려요.'));
-    var sh = sheet(x.name, body, function () {
-      sh.close();
-      newOrder({ item: x.name, company: x.maker, catalog: x.cat, category: x.scope === 'common' ? x.file : '' });
-      return false;
-    }, '주문 요청하기');
+      footnote(x.ref ? '저장하면 서버에 바로 들어가고, Dropbox 파일에는 다음 동기화 때 들어가요. 다른 사람의 개인 품목도 고칠 수 있어요.'
+        : '이 품목은 아직 여기서 고칠 수 없어요. 데스크톱 앱에서 고쳐 주세요.'),
+      el('div.m', el('button.hig-button.hig-button--tinted.hig-button--full', { type: 'button', onclick: function () {
+        sh.close();
+        newOrder({ item: x.name, company: x.maker, catalog: x.cat, category: x.scope === 'common' ? x.file : '' });
+      } }, '주문 요청하기')));
+    var sh = sheet(x.name, el('div', parts), function () {
+      var changed = outSw.checked !== !!x.out || (n !== null && n !== start);
+      if (!changed || conflict) return true;
+      return api('stock.set', outSw.checked ? { ref: x.ref, out: true } : { ref: x.ref, qty: n }).then(function (r) {
+        toast(x.name + ' · ' + r.value + ' 저장했어요');
+        again();
+      });
+    }, '저장');
   }
   // ---------- 휴가 넣기: written in my cell of the 출퇴근 기록 sheet (2026-12-16), the same as the desktop app ----------
   function leaveSheet() {

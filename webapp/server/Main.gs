@@ -29,6 +29,8 @@ function actions_() {
   'work.guide': { fn: workGuide_ },
   'work.guideCheck': { fn: workGuideCheck_ },
   'stock.search': { fn: stockSearch_ },
+  'stock.set': { fn: stockSet_ },
+  'stock.resolve': { fn: stockResolve_ },
   'leave.list': { fn: leaveList_ },
   'leave.create': { fn: leaveCreate_ },
   'leave.cancel': { fn: leaveCancel_ },

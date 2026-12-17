@@ -139,3 +139,55 @@ test('desktop: members see links; only a manager unlinks; renames follow on save
   const audit = env.DB.sql.prepare("SELECT row FROM logs WHERE tab = '감사로그' AND row LIKE '%Google 연결%'").all();
   assert.strictEqual(audit.length, 2);
 });
+
+test('stock: one syncing Mac at a time; phone edits wait, become conflicts, get picked', async () => {
+  const env = fresh();
+  const desk = async (email, body) => {
+    const e = Object.assign({}, env, { DEV_DESK_EMAIL: email });
+    const res = await worker.fetch(new Request('http://localhost/api/desk', { method: 'POST', headers: { Authorization: 'Bearer dev' }, body: JSON.stringify(body) }), e, { waitUntil() {} });
+    return res.json();
+  };
+  const A = 'member1@example.com', B = 'member2@example.com';
+  assert.ok((await desk(A, { op: 'stock_lease', mac: 'mac-a' })).granted);
+  assert.strictEqual((await desk(B, { op: 'stock_lease', mac: 'mac-b' })).granted, false);
+  assert.strictEqual((await desk(B, { op: 'stock_put', mac: 'mac-b', files: [] })).code, 'lease');
+  const fid = 'dbx:common/Reagents.xlsx';
+  assert.ok((await desk(A, { op: 'stock_put', mac: 'mac-a', files: [{ id: fid, name: 'Reagents.xlsx', folder: '', data: 'QUJD', rev: 'r1' }] })).ok);
+  const list = await desk(B, { op: 'stock_list' });
+  assert.deepStrictEqual(list.files.map(f => [f.id, f.ver]), [[fid, 1]]);
+  assert.strictEqual((await desk(B, { op: 'stock_get', id: fid })).data, 'QUJD');
+  // the index the syncing Mac sends; the phone sees everyone's items and changes one
+  const idx = { version: 1, made: '2026-12-17 14:00', items: [
+    { name: 'Tris base', scope: 'common', file: 'Reagents', qty: '3', unit: '통', ref: { fid, sheet: 'Sheet1', row: 4, col: 2, anchor: [0, 'Tris base'], raw: '3통' } },
+    { name: 'GFP mRNA', scope: 'personal', owner: '박지호', file: '박지호 시약', qty: '5' }] };
+  assert.ok((await desk(A, { op: 'file', id: 'stock', name: 'idx', text: JSON.stringify(idx) })).ok);
+  const cfgText = env.DB.sql.prepare("SELECT text FROM files WHERE id = 'config'").get().text;
+  assert.ok((await desk(A, { op: 'file', id: 'config', name: 'cfg', text: cfgText })).ok);   // webapp.stock_index = 'stock'
+  const as = await enter(env, '이서연');
+  let r = await as({ action: 'stock.search', q: '' + 'gfp' });
+  assert.deepStrictEqual(r.items.map(x => x.name), ['GFP mRNA']);            // somebody else's personal item shows
+  r = await as({ action: 'stock.set', ref: idx.items[0].ref, qty: 2 });
+  assert.ok(r.ok, JSON.stringify(r));
+  assert.strictEqual(r.value, '2통');
+  await as({ action: 'stock.set', ref: idx.items[0].ref, qty: 1 });          // the same cell: one waiting edit
+  let p = await desk(A, { op: 'stock_pending' });
+  assert.deepStrictEqual(p.edits.map(e => [e.op.value, e.op.old, e.state, e.who]), [['1통', '3통', '대기', '이서연']]);
+  r = await as({ action: 'stock.search', q: 'tris' });
+  assert.deepStrictEqual([r.items[0].qty, r.items[0].edit.state, r.waiting], ['1', 'wait', 1]);
+  // Excel changed the cell meanwhile: the Mac reports a conflict
+  assert.ok((await desk(A, { op: 'stock_put', mac: 'mac-a', conflicts: [{ id: p.edits[0].id, cur: '5통' }] })).ok);
+  r = await as({ action: 'stock.search', q: 'tris' });
+  assert.deepStrictEqual([r.items[0].qty, r.items[0].edit.state, r.items[0].edit.cur, r.items[0].edit.canPick], ['3', 'conflict', '5통', true]);
+  assert.strictEqual((await desk('member3@example.com', { op: 'stock_resolve', id: p.edits[0].id, pick: 'mine' })).code, 'rule');
+  r = await as({ action: 'stock.resolve', id: p.edits[0].id, pick: 'mine' });
+  assert.ok(r.ok, JSON.stringify(r));
+  p = await desk(A, { op: 'stock_pending' });
+  assert.deepStrictEqual([p.edits[0].state, p.edits[0].op.force], ['대기', true]);
+  assert.ok((await desk(A, { op: 'stock_put', mac: 'mac-a', done: [p.edits[0].id] })).ok);
+  assert.strictEqual((await desk(A, { op: 'stock_pending' })).edits.length, 0);
+  // a desktop edit; the manager drops a conflict
+  const ids = (await desk(B, { op: 'stock_push', file_id: fid, ops: [{ op: 'set', sheet: 'Sheet1', row: 5, col: 2, value: '0', old: '1' }] })).ids;
+  await desk(A, { op: 'stock_put', mac: 'mac-a', conflicts: [{ id: ids[0], cur: '' }] });
+  assert.ok((await desk(A, { op: 'stock_resolve', id: ids[0], pick: 'dropbox' })).ok);
+  assert.strictEqual((await desk(A, { op: 'stock_pending' })).edits.length, 0);
+});
