@@ -1,39 +1,41 @@
 # 연구실 모바일 웹앱 (코드)
 
 NFC 태그로 출근을 기록하고, 일정·장비 예약·업무·공지사항·주문 요청·예산을 휴대폰에서 보는 웹앱입니다.
-장비 예약·공지사항·주문 요청은 휴대폰에서 만들고 고칠 수도 있습니다.
+장비 예약·공지사항·주문 요청은 휴대폰에서 만들고 고칠 수도 있습니다. 서버는 Cloudflare Worker + D1 하나입니다.
 
 ```
-server/      Apps Script 서버 (파일별 원본). 고칠 때는 여기를 고친다.
-private/     이 연구실의 비공개 값 (시트 파일 ID, 처음 비밀번호의 해시). gitignore. private.example.gs를 복사해 채운다.
-paste/       Apps Script 편집기에 붙여 넣을 한 파일 판 (Code.gs + appsscript.json). node tools/bundle.js 로 만든다.
-             Code.gs에는 private/ 값이 들어가므로 gitignore.
-web/         GitHub Pages에 올릴 화면 (index.html, css/, js/). 키·파일 ID·개인정보 없음.
-tests/       node tests/run.js  — 서버 규칙 테스트 (가짜 데이터, 구글 서비스 흉내)
-             node tests/devserver.js  — 화면 미리보기 http://localhost:8787 (비밀번호 test-pin-42, 가짜 구성원)
-tools/       bundle.js
+server/      서버 규칙 (파일별 원본, .gs). 고칠 때는 여기를 고친다.
+worker/      Cloudflare Worker: server/*.gs를 그대로 실행 (tools/bundle-worker.js → src/server.gen.js),
+             src/gas.js = 시트·캐시·메일·캘린더를 D1로 흉내, src/google.js = 로그인·Gmail·캘린더, src/desk.js = 데스크톱 문.
+             schema.sql = D1 표. npm test = Worker 테스트 (node:sqlite로 D1 흉내).
+web/         화면 (index.html, css/, js/). Worker가 같은 주소에서 낸다. 키·파일 ID·개인정보 없음.
+tests/       node tests/run.js  — 서버 규칙 테스트 (가짜 데이터, 구글 서비스 흉내). sample.js = 가짜 연구실.
+tools/       bundle-worker.js
 ```
 
-## 어디에 무엇이 올라가나
-| 무엇 | 어디 | 공개 |
-|---|---|---|
-| `web/` | GitHub Pages (`.github/workflows/pages.yml`이 main의 `webapp/web/`을 배포) | 공개. `js/config.js`에는 서버 주소(…/exec)만 |
-| `server/` + `private/` → `paste/Code.gs` | 연구실 Google 계정의 Apps Script 프로젝트 | `server/`만 공개. `private/`와 `paste/Code.gs`는 저장소에 올리지 않는다 |
+## 로컬에서 돌려 보기
+```
+cd worker && npm install
+npx wrangler d1 execute lab --local --file schema.sql
+node tools/to-sql.mjs --sample > /tmp/sample.sql && npx wrangler d1 execute lab --local --file /tmp/sample.sql
+npx wrangler dev --port 8790      # http://localhost:8790  (.dev.vars: DEV_GOOGLE_EMAIL = 가짜 Google 버튼, DEV_DESK_EMAIL = 데스크톱 시험)
+```
+`.dev.vars`의 시험용 값은 주소가 localhost일 때만 쓰입니다.
 
-## 스크립트 속성 (Apps Script → 프로젝트 설정 → 스크립트 속성)
-| 이름 | 값 | 누가 |
-|---|---|---|
-| `DB_SHEET_ID` | `setup()`이 자동으로 넣음 | 자동 |
-| `ENTRY_SECRET` | `setup()`이 자동으로 넣음 (입장 열쇠 서명) | 자동 |
-| `CONFIG_FILE_ID` | 비워 두면 `Asset Manager 설정.json` 기본 ID | 선택 |
-| `ALLOW_PLAIN_TAP` | `1` = 태그 서명 없이도 출근 기록 (태그 설정 전 시험용). 태그를 붙이면 지운다 | 사용자 |
-| `SDM_KEY` | 태그 열쇠 32자리 16진수. **사용자가 직접 입력** (채팅·파일에 적지 않음) | 사용자, 태그 단계 |
-| `SDM_MAC_KEY` | 태그의 파일 읽기 열쇠가 다를 때만 | 사용자, 선택 |
+## 서버 값 (Worker 비밀 값: `npx wrangler secret put 이름`)
+| 이름 | 값 |
+|---|---|
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | 웹 애플리케이션용 OAuth 클라이언트 |
+| `DESKTOP_CLIENT_ID` | 데스크톱 앱의 OAuth 클라이언트 ID (쉼표로 여럿) |
+| `OWNER_EMAIL` | 연구실 주인 계정. 메일을 보내고 캘린더를 읽는 계정. `/admin/google`에서 한 번 연결 |
+
+D1 `props` 표: `ENTRY_SECRET`(자동), `SDM_KEY`, `SDM_MAC_KEY`(태그 열쇠, 사용자가 직접 넣음), `ALLOW_PLAIN_TAP`(`1` = 서명 없는 태그 주소 허용).
 
 ## 동작 요약
-- 요청: `POST` (Content-Type `text/plain`, JSON 본문 `{action, device, key, member, …}`) → `{ok, …}`.
-- 비밀번호: 설정 JSON `webapp.pin` (PBKDF2-SHA256, 2000회). 없으면 서버에 든 처음 값의 해시. 휴대폰마다 10분에 5번까지.
-- 입장 열쇠: `기기ID.버전.서명`. 데스크톱에서 "계속 열어 두기"를 끄고 바꾸면 버전이 올라가 모두 다시 입력.
+- 요청: `POST /api` (JSON 본문 `{action, device, key, member, …}`) → `{ok, …}`. 데스크톱은 `POST /api/desk` (Google 접근 토큰, 구성원만).
+- 로그인: Google 계정 → (처음 보는 계정만) 연구실 비밀번호 → 구성원 고르기. 계정 ↔ 구성원 연결은 웹앱 DB `Google 계정` 탭. 로그인 계정과 메일 주소는 따로(메일은 설정 JSON의 주소로).
+- 비밀번호: 설정 JSON `webapp.pin` (PBKDF2-SHA256, 2000회). 휴대폰마다 10분에 5번까지.
+- 입장 열쇠: `기기ID.버전.서명`. 데스크톱에서 "계속 열어 두기"를 끄고 바꾸면 버전이 올라가 모두 다시 로그인.
 - 출근: 태그 URL `?picc=…&cmac=…` → AN12196 방식 검사(카운터 증가 확인, 처음 보는 태그는 서명이 맞으면 `태그` 탭에 자동 등록) → 출근 또는 퇴근.
 - 출퇴근 판정 (출퇴근 기록 시트 `설정` 탭: `출근 자동 범위(분)` 60, `어제 퇴근 마감` 08:30, `늦은 퇴근 기준` 03:00):
   - 08:30 전이고 어제 출근이 있으면 어제 퇴근 (단, 오늘 기록이 없고 출근 시간 ±60분 안이면 오늘 출근). 둘 중 화면에서 바꿀 수 있음.
@@ -41,16 +43,15 @@ tools/       bundle.js
   - 칸 모양: `09:02` 또는 `09:02–19:10`. 퇴근이 출근보다 이르면 다음날 새벽 (`09:02–03:40`). 퇴근은 선택.
   - 늦은 퇴근: 다음날 새벽 03:00 이후 퇴근이고 그날과 다음날이 모두 근무 요일이면 다음날 지각을 세지 않음(감안). 주말을 건너 이어지지 않음.
   - 바꾸기(`tap.switch`)는 태그 뒤 10분 안. 1분 안에 같은 사람이 다시 찍으면 같은 답만 돌려줌.
-- 쓰기: 시트 칸 단위, 쓰기 직전 `ID`로 행 다시 찾기, 스크립트 잠금, 모든 쓰기는 `감사로그`. 남의 항목은 화면에서 한 번 확인.
-- 읽기 캐시 30초, 쓰기하면 그 파일 캐시는 바로 버림.
-- 데일리 브리핑 (`server/Briefing.gs`): `installBriefing()`을 한 번 실행하면 매일 07:00에 사람마다 요약을 계산해서 웹앱 DB의 `데일리 브리핑` 탭에 한 줄씩 덮어써요(기록은 쌓지 않음). 그 뒤 2시간마다 업무·공지·주문·예약·예산 파일의 수정 시각과 캘린더를 비교해서 바뀐 게 있을 때만 다시 만들어요(22시까지).
+- 쓰기: 요청마다 D1의 탭을 읽어 규칙을 돌리고, 바뀐 탭만 한 번에 씀. 그 사이 같은 탭을 누가 바꿨으면 새 데이터로 다시 실행(탭 버전). 모든 쓰기는 `감사로그`. 남의 항목은 화면에서 한 번 확인.
+- 메일: 보낼 메일은 같은 쓰기에 `outbox`로 들어가고 Gmail API로 보냄(실패하면 5분마다 다시, 5번까지).
+- 캘린더: 5분마다 연구실 캘린더와 공휴일을 D1에 복사(120일 전 ~ 400일 뒤), 서버는 그 복사본을 읽음.
+- 데일리 브리핑 (`server/Briefing.gs`): Cron이 매일 07:00에 사람마다 요약을 계산해서 웹앱 DB의 `데일리 브리핑` 탭에 한 줄씩 덮어써요(기록은 쌓지 않음). 그 뒤 2시간마다 업무·공지·주문·예약·예산 파일의 수정 시각과 캘린더를 비교해서 바뀐 게 있을 때만 다시 만들어요(22시까지).
   - `home`은 오늘 만든 줄이 있으면 그 줄 + 오늘 출근 칸(실시간)으로 답해요. 줄이 없거나 `{live:true}`(요약 탭을 당겨서 새로 고침)이면 원본에서 바로 계산해요.
   - 내가 웹앱에서 무언가 바꾸면(요청 확인, 예약, 공지 열람 …) 다음 확인 때까지 내 요약만 실시간으로 계산해요. 다른 사람은 다음 확인(최대 2시간) 때 반영돼요.
   - `tap` 응답에 `briefing`(내 요약)이 같이 실려서 태그 결과 화면이 곧 그날 브리핑이에요. 퇴근 태그는 내일 미리보기, 매니저(설정 JSON `members[].manager`)는 연구실 오늘(출근 현황·일정·예산·주문·밀린 당번)이 먼저 나와요.
 - 홈 화면 위젯 (`web/widget/lab-widget.js`, Scriptable 앱, 작게·중간·크게): 할 일을 먼저 보여 줘요(주문 요청 → 업무 요청 → 오늘 일정 → 장비 예약 → 새 공지). 출근 시각은 날짜 옆에 작게 둬요. `widget` 동작은 `counts`와 종류별 목록(`orders`, `requests`, `events`, `reservations`, `notices`, 각 5개까지)을 돌려주고, 먼저 설치한 위젯을 위한 옛 필드도 그대로 둬요. 웹앱 내 정보 → 홈 화면 위젯에서 이 휴대폰 값이 채워진 스크립트를 복사해요. 글자 규칙은 디자인 시스템 `Widget` 항목.
-- 매일 밤 백업: `installBackup()`을 한 번 실행하면 03시에 4개 시트 사본을 `Lab Web App/백업`에 (14일 보관).
+- 백업: D1 Time Travel(7일) + 데스크톱 앱이 매주 한 번 전체를 `state/d1-backups/`에 받아 둠(4개 보관).
 
-## 시험 결과 (2026-11-11)
-- `node tests/run.js` 29/29 통과 (AN12196 태그 예제, Python과 같은 PBKDF2, 예약 규칙, 월 탭·열 자동 생성 등).
-- 데스크톱 `tests/test_webapp_pin.py` 6/6 통과.
-- 화면: Playwright(iPhone 크기, 라이트·다크)로 전 화면과 쓰기 흐름 확인, 콘솔 오류 없음.
+## 시험
+- `node tests/run.js` (서버 규칙), `cd worker && npm test` (Worker: D1 쓰기·충돌·로그인·메일·데스크톱 요청).

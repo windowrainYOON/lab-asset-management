@@ -92,7 +92,7 @@ function fresh(extra) {
     }
   }, extra || {}));
   const device = 'dev_' + crypto.randomBytes(6).toString('hex');
-  const r = h.call({ action: 'enter', pin: PIN, device });
+  const r = h.enter({ pin: PIN, device });
   assert.ok(r.ok, JSON.stringify(r));
   h.as = (member, body) => h.call(Object.assign({ device, key: r.key, member }, body));
   h.device = device; h.key = r.key;
@@ -108,34 +108,39 @@ test('PBKDF2 in the script equals Python/Node pbkdf2', () => {
 });
 test('wrong PIN 5 times locks the phone for 10 minutes', () => {
   const h = load({ books: books(), config: CONFIG, ids: IDS, props: { DB_SHEET_ID: 'DBX' } });
-  for (let i = 0; i < 5; i++) assert.strictEqual(h.call({ action: 'enter', pin: 'nope', device: 'phone_000001' }).code, 'wrong_pin');
-  assert.strictEqual(h.call({ action: 'enter', pin: PIN, device: 'phone_000001' }).code, 'locked');
-  assert.ok(h.call({ action: 'enter', pin: PIN, device: 'phone_000002' }).ok);
+  for (let i = 0; i < 5; i++) assert.strictEqual(h.enter({ pin: 'nope', device: 'phone_000001' }).code, 'wrong_pin');
+  assert.strictEqual(h.enter({ pin: PIN, device: 'phone_000001' }).code, 'locked');
+  assert.ok(h.enter({ pin: PIN, device: 'phone_000002' }).ok);
 });
-test('the built-in first PIN comes from private/Private.gs, as a hash only', () => {
-  const h = load({ config: { members: MEMBERS }, private: { pin: pinRecord('first-pin', 1) } });
-  const rec = h.run('pinRecord_()');
-  assert.ok(rec.salt && rec.hash && rec.iterations >= 1000 && !('pin' in rec));
-  assert.ok(h.call({ action: 'enter', pin: 'first-pin', device: 'phone_000009' }).ok);
-  const none = load({ config: { members: MEMBERS } });
-  assert.strictEqual(none.call({ action: 'enter', pin: 'first-pin', device: 'phone_000009' }).code, 'config');
+test('no lab password set yet → config', () => {
+  const h = load({ config: { members: MEMBERS } });
+  assert.strictEqual(h.enter({ pin: 'x', device: 'phone_000009' }).code, 'config');
+});
+test('the old password-only and name-picking actions are gone', () => {
+  const h = fresh();
+  for (const a of ['enter', 'members', 'pick']) assert.strictEqual(h.call({ action: a, device: h.device, key: h.key, pin: PIN }).code, 'bad_request');
 });
 test('no key / forged key / other phone → need_pin', () => {
   const h = fresh();
-  assert.strictEqual(h.call({ action: 'members', device: h.device }).code, 'need_pin');
-  assert.strictEqual(h.call({ action: 'members', device: h.device, key: h.key.slice(0, -2) + 'xx' }).code, 'need_pin');
-  assert.strictEqual(h.call({ action: 'members', device: 'other_phone1', key: h.key }).code, 'need_pin');
-  assert.ok(h.call({ action: 'members', device: h.device, key: h.key }).ok);
+  assert.strictEqual(h.call({ action: 'home', device: h.device, member: '가나다' }).code, 'need_pin');
+  assert.strictEqual(h.call({ action: 'home', device: h.device, member: '가나다', key: h.key.slice(0, -2) + 'xx' }).code, 'need_pin');
+  assert.strictEqual(h.call({ action: 'home', device: 'other_phone1', member: '가나다', key: h.key }).code, 'need_pin');
+  assert.ok(h.as('가나다', { action: 'home' }).ok);
 });
-test('members list has no e-mail; pick records the phone in 구성원·기기', () => {
+test('Google: password step lists members without e-mail; linking records the phone in 구성원·기기', () => {
   const h = fresh();
-  const m = h.call({ action: 'members', device: h.device, key: h.key });
-  assert.deepStrictEqual(m.members.map(x => x.name), ['가나다', '라마바', '사아자']);
-  assert.ok(!JSON.stringify(m).includes('@'));
-  assert.ok(h.as('가나다', { action: 'pick' }).ok);
-  const rows = h.books.DBX.getSheetByName('구성원·기기').data;
-  const me = rows.find(r => r[0] === '가나다');
-  assert.ok(me[2].includes(h.device) && me[3] === '2026-11-11' && me[6] === '활성');
+  const dev = 'phone_g00001';
+  const g = h.google('ga.na@gmail.com', { device: dev });
+  assert.strictEqual(g.step, 'pin');
+  const p = h.call({ action: 'google.pin', device: dev, ticket: g.ticket, pin: PIN });
+  assert.deepStrictEqual(p.members.map(x => x.name), ['가나다', '라마바', '사아자']);
+  assert.ok(!JSON.stringify(p.members).includes('@'));
+  const l = h.call({ action: 'google.link', device: dev, ticket: p.ticket, member: '가나다' });
+  assert.strictEqual(l.member, '가나다');
+  const me = h.books.DBX.getSheetByName('구성원·기기').data.find(r => r[0] === '가나다');
+  assert.ok(me[2].includes(dev) && me[6] === '활성');
+  assert.deepStrictEqual(h.books.DBX.getSheetByName('Google 계정').data[1].slice(0, 2), ['ga.na@gmail.com', '가나다']);
+  assert.strictEqual(h.google('GA.NA@gmail.com', { device: 'phone_g00002' }).member, '가나다');
 });
 test('unknown name → need_member', () => {
   assert.strictEqual(fresh().as('외부인', { action: 'home' }).code, 'need_member');
@@ -145,8 +150,8 @@ test('PIN changed with "keep phones" off (version up) → phones must enter agai
   const cfg = JSON.parse(JSON.stringify(CONFIG)); cfg.webapp.pin = pinRecord('new-pin', 2);
   h.setConfig(cfg);
   assert.strictEqual(h.as('가나다', { action: 'home' }).code, 'need_pin');
-  assert.strictEqual(h.call({ action: 'enter', pin: PIN, device: h.device }).code, 'wrong_pin');
-  assert.ok(h.call({ action: 'enter', pin: 'new-pin', device: h.device }).ok);
+  assert.strictEqual(h.enter({ pin: PIN, device: h.device }).code, 'wrong_pin');
+  assert.ok(h.enter({ pin: 'new-pin', device: h.device }).ok);
 });
 test('PIN changed with "keep phones" on (same version) → phones stay in', () => {
   const h = fresh();
@@ -660,13 +665,14 @@ test('batch answers several reads in one call, refuses writes', () => {
   // same answers as the single calls
   assert.deepStrictEqual(r.results[1], h.as('가나다', { action: 'work.board' }));
 });
-test('setup() makes the DB tabs and syncs members', () => {
-  const h = load({ books: {}, config: CONFIG, props: {} });
-  h.run('setup()');
-  const id = h.props.DB_SHEET_ID;
-  const db = h.books[id];
-  assert.deepStrictEqual(db.getSheets().map(s => s.getName()), ['구성원·기기', '태그', '태깅로그', '감사로그']);
-  assert.strictEqual(db.getSheetByName('구성원·기기').data.length, 4);
+test('an empty web app DB gets its tabs when first needed', () => {
+  const h = load({ books: { DBX: {} }, config: CONFIG, props: { DB_SHEET_ID: 'DBX' } });
+  const g = h.google('ga.na@gmail.com', { device: 'phone_g00001' });
+  assert.strictEqual(g.step, 'pin');
+  const p = h.call({ action: 'google.pin', device: 'phone_g00001', ticket: g.ticket, pin: PIN });
+  assert.ok(h.call({ action: 'google.link', device: 'phone_g00001', ticket: p.ticket, member: '라마바' }).ok);
+  const tabs = h.books.DBX.getSheets().map(s => s.getName());
+  for (const t of ['구성원·기기', '감사로그', 'Google 계정']) assert.ok(tabs.includes(t), t);
   assert.ok(h.props.ENTRY_SECRET.length > 40);
 });
 
@@ -676,12 +682,6 @@ test('a read right after a write sees the write (cache is dropped)', () => {
   const c = h.as('가나다', { action: 'notice.create', title: '바로 보여야 함' });
   assert.strictEqual(h.as('가나다', { action: 'notice.list' }).notices.length, 3);
   assert.ok(h.as('가나다', { action: 'notice.get', id: c.id }).ok);
-});
-test('the one-file paste version (paste/Code.gs) works the same', () => {
-  require('child_process').execFileSync('node', [require('path').join(__dirname, '..', 'tools', 'bundle.js')]);
-  const h = fresh({ bundle: true, props: { DB_SHEET_ID: 'DBX', ALLOW_PLAIN_TAP: '1' } });
-  assert.strictEqual(h.as('가나다', { action: 'tap' }).result, '기록');
-  assert.ok(h.as('가나다', { action: 'home' }).ok);
 });
 
 

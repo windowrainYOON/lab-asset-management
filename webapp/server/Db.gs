@@ -1,55 +1,29 @@
 /**
- * 웹앱 DB: a sheet in its own folder "Lab Web App" (not inside the shared Lab Management folder).
- * Tabs: 구성원·기기, 태그, 태깅로그, 감사로그. Made by setup(), which the owner runs once.
+ * 웹앱 DB (book "db" on the server). Tabs: 구성원·기기, 태그, 태깅로그, 감사로그, Google 계정 (로그인 계정 ↔ 구성원).
+ * A missing tab is made when it is first needed.
  */
 
 var DB_TABS_ = {
   '구성원·기기': ['이름', '영문 이름', '기기 ID', '처음 고른 날', '마지막 사용', '기기 수', '상태'],
   '태그': ['태그 UID', '마지막 카운터', '설치 위치', '활성', '처음 찍은 날'],
   '태깅로그': ['일시', '이름', '기기 ID', '태그 UID', '카운터', '결과'],
-  '감사로그': ['일시', '이름', '기기 ID', '작업', '파일', '행 ID', '수정 전', '수정 후']
+  '감사로그': ['일시', '이름', '기기 ID', '작업', '파일', '행 ID', '수정 전', '수정 후'],
+  'Google 계정': ['Google 계정', '이름', '연결한 날', '기기 ID']
 };
-
-/** Run once from the editor: makes the folder and the DB sheet, and remembers its id. */
-function setup() {
-  var props = PropertiesService.getScriptProperties();
-  var id = props.getProperty('DB_SHEET_ID');
-  var book;
-  if (id) {
-    book = SpreadsheetApp.openById(id);
-  } else {
-    var folders = DriveApp.getFoldersByName('Lab Web App');
-    var folder = folders.hasNext() ? folders.next() : DriveApp.createFolder('Lab Web App');
-    book = SpreadsheetApp.create('웹앱 DB');
-    DriveApp.getFileById(book.getId()).moveTo(folder);
-    props.setProperty('DB_SHEET_ID', book.getId());
-  }
-  Object.keys(DB_TABS_).forEach(function (name) {
-    var sh = book.getSheetByName(name) || book.insertSheet(name);
-    var head = DB_TABS_[name];
-    var cur = sh.getRange(1, 1, 1, head.length).getValues()[0].map(asText_);
-    if (cur.join('') === '') {
-      sh.getRange(1, 1, 1, head.length).setValues([head]).setFontWeight('bold');
-      sh.setFrozenRows(1);
-      sh.getRange('A:Z').setNumberFormat('@');
-    }
-  });
-  var blank = book.getSheetByName('Sheet1') || book.getSheetByName('시트1');
-  if (blank && book.getSheets().length > 1 && blank.getLastRow() === 0) book.deleteSheet(blank);
-  entrySecret_();
-  syncMembers_();
-  Logger.log('웹앱 DB: ' + book.getUrl());
-  Logger.log('연구실 구성원 ' + members_().length + '명을 읽었습니다.');
-  return book.getUrl();
-}
 
 function db_() {
   var id = prop_('DB_SHEET_ID');
-  if (!id) throw fail_('서버 준비가 아직 안 됐어요 (setup).', 'config');
+  if (!id) throw fail_('서버 준비가 아직 안 됐어요.', 'config');
   return SpreadsheetApp.openById(id);
 }
 
-function dbTable_(name) { return table_(db_(), name); }
+function dbTable_(name) {
+  var book = db_();
+  if (!book.getSheetByName(name) && DB_TABS_[name]) {
+    book.insertSheet(name).getRange(1, 1, 1, DB_TABS_[name].length).setValues([DB_TABS_[name]]);
+  }
+  return table_(book, name);
+}
 
 /** Make 구성원·기기 match the settings JSON members (add new, mark the removed 비활성). */
 function syncMembers_() {
@@ -135,28 +109,3 @@ function tagCounter_(uid, counter) {
   setCells_(t, r._row, { '마지막 카운터': String(counter) });
 }
 
-/** Optional: nightly copies of the four written files into Lab Web App/백업 (14 days). */
-function backup() {
-  var folder = DriveApp.getFileById(prop_('DB_SHEET_ID')).getParents().next();
-  var it = folder.getFoldersByName('백업');
-  var dest = it.hasNext() ? it.next() : folder.createFolder('백업');
-  var day = today_();
-  ['attendance', 'reservations', 'notices', 'order_requests'].forEach(function (role) {
-    var f = DriveApp.getFileById(ids_()[role]);
-    f.makeCopy(day + ' ' + f.getName(), dest);
-  });
-  var cutoff = now_().getTime() - 14 * 86400000;
-  var files = dest.getFiles();
-  while (files.hasNext()) {
-    var f = files.next();
-    if (f.getDateCreated().getTime() < cutoff) f.setTrashed(true);
-  }
-}
-
-/** Run once to turn on the nightly backup (03:00). */
-function installBackup() {
-  ScriptApp.getProjectTriggers().forEach(function (t) {
-    if (t.getHandlerFunction() === 'backup') ScriptApp.deleteTrigger(t);
-  });
-  ScriptApp.newTrigger('backup').timeBased().everyDays(1).atHour(3).create();
-}

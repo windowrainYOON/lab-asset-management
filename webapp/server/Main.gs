@@ -1,5 +1,5 @@
 /**
- * The web app entry. The phone sends POST with Content-Type text/plain and a JSON body
+ * The web app entry (the Worker calls handle_ for POST /api). The phone sends a JSON body
  * {action, device, key, member, ...}. Every answer is {ok:true, ...} or {ok:false, error, code}.
  */
 
@@ -7,9 +7,6 @@
 // could point at functions of files that have not run yet.
 function actions_() {
   return {
-  // need the entry key only
-  'members': { fn: function (b) { return membersList_(); }, member: false },
-  'pick': { fn: function (b, m, d) { return pick_(b, d); }, member: false },
   // need a member
   'home': { fn: home_ },
   'batch': { fn: batch_ },
@@ -54,26 +51,13 @@ function actions_() {
   };
 }
 
-function doPost(e) {
-  var body;
-  try {
-    body = JSON.parse(e && e.postData && e.postData.contents || '{}');
-  } catch (err) {
-    return json_({ ok: false, error: '요청을 읽지 못했어요.', code: 'bad_request' });
-  }
-  return json_(handle_(body));
-}
-
-/** Health check (no data). */
-function doGet() {
-  return json_({ ok: true, app: 'lab-webapp', time: stamp_() });
-}
-
 function handle_(body) {
   READ_CACHE_ = {};
   try {
     var action = String(body.action || '');
-    if (action === 'enter') return ok_(enter_(body));
+    if (action === 'google') return ok_(googleEnter_(body));
+    if (action === 'google.pin') return ok_(googlePin_(body));
+    if (action === 'google.link') return ok_(googleLinkMember_(body));
     var spec = actions_()[action];
     if (!spec) throw fail_('알 수 없는 요청이에요.', 'bad_request');
     var device = checkKey_(body);

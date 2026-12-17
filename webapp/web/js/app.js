@@ -1,4 +1,4 @@
-/* Lab web app (GitHub Pages). Talks only to the Apps Script server in config.js.
+/* Lab web app (served by the lab server, a Cloudflare Worker). Talks only to its /api.
  * All data on screen is set with textContent (never parsed as HTML). */
 (function () {
   'use strict';
@@ -502,8 +502,47 @@
   }
   function largeTitle(text, trail) { return el('div.lt-row', el('h1.hig-large-title', text), trail || null); }
 
-  // ---------- first visit: lab password, then the name ----------
-  function pinScreen() {
+  // ---------- first visit: Google account → lab password → member ----------
+  // The password and member steps come only for a Google account the server has not linked yet. The login
+  // account may differ from the member's mail address (mail still goes to the address in the members list).
+  var GOOGLE_ID = (window.LAB_CONFIG || {}).googleClientId || '';
+  function steps(n) {
+    var d = el('div.steps', { role: 'img', 'aria-label': '3단계 중 ' + n + '단계' });
+    for (var i = 1; i <= 3; i++) d.appendChild(el(i <= n ? 'i.on' : 'i'));
+    return d;
+  }
+  function signedIn(r) {
+    store('lab_key', r.key);
+    store('lab_member', r.member);
+    toast(r.member + '님, 반가워요');
+    boot();
+  }
+  function withGsi(ok, fail) {
+    if (window.google && google.accounts && google.accounts.id) return ok();
+    var s = document.createElement('script');
+    s.src = 'https://accounts.google.com/gsi/client';
+    s.async = true;
+    s.onload = ok;
+    s.onerror = fail;
+    document.head.appendChild(s);
+  }
+  function googleScreen() {
+    var spot = el('div.gsi');
+    var err = el('p.err');
+    screen([steps(1), el('div.reg', el('span.reg-ic', icon('person')), el('h2.nt', { style: 'text-align:center' }, '연구실 웹앱'),
+      el('p.reg-p', '먼저 Google 계정으로 로그인해요. 어떤 Google 계정이든 괜찮아요.')), el('div.bottom-act', spot, err)], { tab: false });
+    withGsi(function () {
+      google.accounts.id.initialize({ client_id: GOOGLE_ID, callback: function (resp) {
+        err.textContent = '';
+        api('google', { credential: resp.credential }).then(function (r) {
+          if (r.key) signedIn(r); else googlePinScreen(r.ticket, r.email);
+        }).catch(function (e) { err.textContent = e.message; });
+      } });
+      google.accounts.id.renderButton(spot, { theme: 'outline', size: 'large', text: 'continue_with', shape: 'rectangular',
+        width: Math.min(400, spot.clientWidth || 320), locale: 'ko' });
+    }, function () { err.textContent = 'Google 로그인을 불러오지 못했어요. 인터넷 연결을 확인해 주세요.'; });
+  }
+  function googlePinScreen(ticket, email) {
     var input = el('input.hig-input', { type: 'password', autocomplete: 'current-password', inputmode: 'text', 'aria-label': '비밀번호' });
     var err = el('p.err');
     var btn = el('button.hig-button.hig-button--prominent.hig-button--full.big', { type: 'submit' }, '다음');
@@ -511,41 +550,38 @@
       ev.preventDefault();
       err.textContent = '';
       btn.disabled = true;
-      api('enter', { pin: input.value }).then(function (r) { store('lab_key', r.key); boot(); })
+      api('google.pin', { ticket: ticket, pin: input.value }).then(googleMemberScreen)
         .catch(function (e) { err.textContent = e.message; input.select(); })
         .then(function () { btn.disabled = false; });
     } }, formRow('비밀번호', input, '연구실 공지나 담당자에게 물어보세요'), err, el('div.bottom-act', btn));
-    screen([el('div.reg', el('span.reg-ic', icon('lock')), el('h2.nt', { style: 'text-align:center' }, '연구실 비밀번호'),
-      el('p.reg-p', '처음 한 번만 넣으면 이 휴대폰에서는 계속 열려요.')), form], { tab: false });
+    screen([steps(2), el('div.reg', el('span.reg-ic', icon('lock')), el('h2.nt', { style: 'text-align:center' }, '연구실 비밀번호'),
+      el('p.reg-p', '연구실 사람인지 확인해요.'), el('span.who', email)), form], { tab: false });
     setTimeout(function () { input.focus(); }, 50);
   }
-
-  function pickScreen(back) {
-    var chosen = '';
-    var btn = el('button.hig-button.hig-button--prominent.hig-button--full.big', { disabled: true, onclick: function () {
+  function googleMemberScreen(r) {
+    var chosen = r.suggest || '';
+    var label = function () { return chosen ? chosen + '(으)로 시작' : '이름을 골라 주세요'; };
+    var btn = el('button.hig-button.hig-button--prominent.hig-button--full.big', { disabled: !chosen, onclick: function () {
       btn.disabled = true;
-      api('pick', { member: chosen }).then(function () { store('lab_member', chosen); toast(chosen + '님, 반가워요'); boot(); })
-        .catch(function (e) { tell('저장하지 못했어요', e.message); btn.disabled = false; });
-    } }, '이름을 골라 주세요');
+      api('google.link', { ticket: r.ticket, member: chosen }).then(signedIn)
+        .catch(function (e) { tell('연결하지 못했어요', e.message); btn.disabled = false; });
+    } }, label());
     var ul = el('ul.hig-list.m.pick');
-    load(el('div.reg', { style: 'padding-top:28px' }, el('span.reg-ic', icon('nfc')), el('h2.nt', { style: 'text-align:center' }, '누구신가요?'),
-      el('p.reg-p', '처음 한 번만 골라 주세요. 이 휴대폰에 저장돼요.')),
-      function () { return api('members'); },
-      function (r) {
-        var cur = store('lab_member');
-        r.members.forEach(function (m) {
-          var li = el('li.hig-list__row', { 'data-interactive': true, onclick: function () {
-            chosen = m.name;
-            [].forEach.call(ul.children, function (x) { var c = x.querySelector('.chk'); if (c) c.remove(); });
-            li.appendChild(icon('tick', 'hig-icon chk'));
-            btn.disabled = false;
-            btn.textContent = m.name + '(으)로 시작';
-          } }, el('span.hig-list__title', m.name));
-          if (m.name === cur) li.appendChild(el('span.hig-list__detail', '지금 이름'));
-          ul.appendChild(li);
-        });
-        return [ul, el('div.bottom-act', btn), back ? el('div.cancel-row', textButton('그대로 두기', function () { go('me'); })) : null];
-      }, { tab: false });
+    r.members.forEach(function (m) {
+      var li = el('li.hig-list__row', { 'data-interactive': true, onclick: function () {
+        chosen = m.name;
+        [].forEach.call(ul.children, function (x) { var c = x.querySelector('.chk'); if (c) c.remove(); });
+        li.appendChild(icon('tick', 'hig-icon chk'));
+        btn.disabled = false;
+        btn.textContent = label();
+      } }, el('span.hig-list__title', m.name));
+      if (m.linked) li.appendChild(el('span.hig-list__detail', '다른 계정 연결됨'));
+      if (m.name === chosen) li.appendChild(icon('tick', 'hig-icon chk'));
+      ul.appendChild(li);
+    });
+    screen([steps(3), el('div.reg', { style: 'padding-top:20px' }, el('h2.nt', { style: 'text-align:center' }, '누구신가요?'),
+      el('p.reg-p', '이 Google 계정을 고른 이름에 연결해요. 메일은 구성원 목록의 주소로 가요.')),
+      ul, el('div.bottom-act', btn)], { tab: false });
   }
 
   // ---------- a tag tap ----------
@@ -912,13 +948,7 @@
       el('div.me-head', el('span.avatar', me.slice(-2, -1) || me.charAt(0)), el('div', el('div.me-n', me), el('div.me-r', '이 휴대폰에 저장된 이름'))),
       list([row({ title: '기기 ID', detail: deviceId().slice(0, 9) + '…' }),
             row({ title: '로그인', detail: '계속 유지 (로그아웃 없음)' })]),
-      sectionHeader('이름 바꾸기'),
-      list([row({ title: '다른 이름으로 바꾸기…', accent: true, onclick: function () {
-        var at = +(sessionStorage.getItem('tag_at') || 0);
-        if (Date.now() - at < 10 * 60 * 1000) pickScreen(true);
-        else tell('연구실 태그를 먼저 찍어 주세요', '이름은 태그로 연 화면에서만 바꿀 수 있어요. 태그를 찍고 10분 안에 다시 눌러 주세요.');
-      } })]),
-      footnote('잘못 골랐거나 휴대폰을 같이 쓰게 됐을 때 써요. 새 휴대폰은 태그를 찍고 비밀번호와 이름을 한 번 넣으면 돼요.'),
+      footnote('이 휴대폰은 Google 계정으로 이 이름에 연결돼 있어요. 잘못 연결됐으면 매니저에게 연결을 끊어 달라고 한 뒤 다시 로그인하세요.'),
       sectionHeader('홈 화면 위젯'),
       widgetSetup(me),
       footnote('Scriptable 앱(무료)에서 + 로 새 스크립트를 만들고 붙여 넣은 뒤, 홈 화면을 길게 눌러 Scriptable 위젯(작게·중간)을 추가하고 위젯을 길게 눌러 스크립트를 고르면 돼요. 주문만 보는 위젯은 위젯 편집의 Parameter에 ‘주문’이라고 적어요. 이 코드에는 연구실 입장 열쇠가 들어 있으니 다른 사람에게 보내지 마세요.'),
@@ -935,7 +965,7 @@
     var holder = el('div', list([btn]));
     function fill(text) {
       var app = location.origin + location.pathname;
-      var conf = 'const CONFIG = ' + JSON.stringify({ api: API, app: app, member: me, device: deviceId(), key: store('lab_key') }, null, 2) + ';';
+      var conf = 'const CONFIG = ' + JSON.stringify({ api: new URL(API, location.href).href, app: app, member: me, device: deviceId(), key: store('lab_key') }, null, 2) + ';';
       return text.replace(/const CONFIG = \{[\s\S]*?\n\};/, conf);
     }
     fetch('widget/lab-widget.js', { cache: 'no-cache' }).then(function (r) { if (!r.ok) throw new Error(); return r.text(); }).then(function (t) {
@@ -2365,8 +2395,7 @@
   }
 
   function boot() {
-    if (!store('lab_key')) return pinScreen();
-    if (!store('lab_member')) return pickScreen(false);
+    if (!store('lab_key') || !store('lab_member')) return googleScreen();
     if (savedFor !== store('lab_member')) { saved = readSaved(); savedFor = store('lab_member'); }
     var tag = sessionStorage.getItem('pending_tap');
     if (tag) {
@@ -2517,7 +2546,6 @@
     var q = new URLSearchParams(location.search);
     if (q.get('picc') || q.get('cmac') || q.has('tap')) {
       sessionStorage.setItem('pending_tap', JSON.stringify({ picc: q.get('picc') || '', cmac: q.get('cmac') || '' }));
-      sessionStorage.setItem('tag_at', String(Date.now()));
       history.replaceState(null, '', location.pathname + '#/home');
     }
   })();

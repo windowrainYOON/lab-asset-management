@@ -8,7 +8,7 @@
 // meta columns have fixed widths, the date never shrinks (the clock-in value does), overflow → "외 N건".
 
 const CONFIG = {
-  api: '',      // the web app's server address (/exec)
+  api: '',      // the lab server address (…/api)
   app: '',      // the web app address (opened when the widget is tapped)
   member: '',   // your name
   device: '',   // this phone's device ID in the web app

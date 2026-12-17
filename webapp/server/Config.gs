@@ -1,20 +1,12 @@
 /**
- * Where the data lives and the shared settings (Asset Manager 설정.json).
- * Script properties: CONFIG_FILE_ID (settings JSON), DB_SHEET_ID (웹앱 DB, made by setup()),
- * ENTRY_SECRET (made automatically), SDM_KEY (NFC tag key, 32 hex), ALLOW_PLAIN_TAP ('1' = accept a
- * tap without the tag signature, for testing before the tags are set up).
+ * Where the data lives and the shared settings (Asset Manager 설정.json, file "config" on the server).
+ * Properties: ENTRY_SECRET (made automatically), SDM_KEY (NFC tag key, 32 hex), ALLOW_PLAIN_TAP ('1' = accept
+ * a tap without the tag signature, for testing before the tags are set up).
  */
 
-// File ids of this lab's sheets and the first lab password (hash only) are private: they live in
-// private/Private.gs (gitignored, copy of private.example.gs), which tools/bundle.js puts first in
-// paste/Code.gs. The ids are used when the settings JSON still points at an old .xlsx.
-var PRIVATE_DEFAULTS_ = (typeof PRIVATE_ !== 'undefined' && PRIVATE_) || {};
-var DEFAULT_IDS = PRIVATE_DEFAULTS_.ids || {};
+var DEFAULT_IDS = {};   // tests: file ids by role (the server stores each book under its role name)
 var ROLES_ = ['attendance', 'reservations', 'notices', 'order_requests', 'work', 'budget'];
 var SHEET_MIME_ = 'application/vnd.google-apps.spreadsheet';
-
-// The lab password until someone changes it in the desktop app (PBKDF2-SHA256, no plain text).
-var DEFAULT_PIN = (PRIVATE_DEFAULTS_.pin && PRIVATE_DEFAULTS_.pin.salt && PRIVATE_DEFAULTS_.pin.hash) ? PRIVATE_DEFAULTS_.pin : null;
 
 var HOLIDAY_CALENDARS = ['ko.south_korea.official#holiday@group.v.calendar.google.com',
                          'ko.south_korea#holiday@group.v.calendar.google.com'];
