@@ -1,0 +1,13 @@
+{
+  // Lab web app. Deploy: cd webapp/worker && npx wrangler deploy
+  "name": "lab-webapp",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "build": { "command": "node ../tools/bundle-worker.js", "watch_dir": ["src", "../server"] },
+  "assets": { "directory": "../web", "binding": "ASSETS", "run_worker_first": ["/api", "/admin/*", "/js/config.js"] },
+  "d1_databases": [{ "binding": "DB", "database_name": "lab", "database_id": "REPLACE_AFTER_d1_create" }],
+  "triggers": { "crons": ["*/5 * * * *", "0 22 * * *", "0 */2 * * *"] }
+  // GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, DESKTOP_CLIENT_ID, OWNER_EMAIL: `npx wrangler secret put <name>` (never here).
+  // The real database_id goes in wrangler.local.jsonc (gitignored): `npx wrangler deploy -c wrangler.local.jsonc`.
+}

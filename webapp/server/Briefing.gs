@@ -260,18 +260,6 @@ function briefMadeToday_() {
   return String(sh.getRange(2, 3).getValues()[0][0] || '').slice(0, 10) === today_();
 }
 
-/** Run once in the script editor: 07:00 every day + a check every 2 hours. Builds once right away. */
-function installBriefing() {
-  ScriptApp.getProjectTriggers().forEach(function (t) {
-    var f = t.getHandlerFunction();
-    if (f === 'briefingMorning' || f === 'checkBriefings') ScriptApp.deleteTrigger(t);
-  });
-  ScriptApp.newTrigger('briefingMorning').timeBased().everyDays(1).atHour(7).nearMinute(0).inTimezone(TZ).create();
-  ScriptApp.newTrigger('checkBriefings').timeBased().everyHours(2).create();
-  var n = buildBriefings();
-  Logger.log('데일리 브리핑: ' + n + '명 요약을 만들었어요. 매일 07시에 만들고, 2시간마다 바뀐 게 있을 때만 다시 만들어요.');
-}
-
 /** The caller just changed something (a request, a booking, a notice they read…): until the next build,
  * their own 요약 is worked out live so they see it at once. Others see it after the next 2-hour check. */
 function markOwnChange_(name) {

@@ -81,10 +81,6 @@ function truthy_(s) {
   return /^(o|y|yes|true|1|중요|★|완료|✓)$/i.test(String(s || '').trim());
 }
 
-function json_(obj) {
-  return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
-}
-
 function fail_(msg, code) {
   var e = new Error(msg);
   e.userFacing = true;

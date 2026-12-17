@@ -135,11 +135,3 @@ function sendPendingRequestMails() {
   });
 }
 
-/** Run once in the script editor: mails desktop requests every 5 minutes. */
-function installRequestMail() {
-  ScriptApp.getProjectTriggers().forEach(function (t) {
-    if (t.getHandlerFunction() === 'sendPendingRequestMails') ScriptApp.deleteTrigger(t);
-  });
-  ScriptApp.newTrigger('sendPendingRequestMails').timeBased().everyMinutes(5).create();
-  Logger.log('데스크톱에서 보낸 업무 요청과 공지(예약 공지 포함) 메일을 5분마다 보냅니다.');
-}

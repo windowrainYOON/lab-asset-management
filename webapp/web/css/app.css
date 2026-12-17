@@ -117,6 +117,11 @@ body { background: var(--grouped-background); color: var(--label); font-family: 
 .reg-ic .hig-icon { width: 40px; height: 40px; color: #fff; stroke: #fff; }
 .reg-p { font: 400 15px/21px var(--font-sans); color: var(--label-secondary); text-align: center; margin: 4px 0 0; }
 .regf { margin: 12px 16px 0; }
+.steps { display: flex; gap: 6px; justify-content: center; padding: 18px 0 0; }
+.steps i { width: 22px; height: 4px; border-radius: 2px; background: var(--fill-tertiary); }
+.steps i.on { background: var(--accent); }
+.gsi { display: flex; justify-content: center; min-height: 44px; }
+.who { margin: 10px 0 0; font: 400 13px var(--font-sans); color: var(--label-secondary); background: var(--fill-tertiary); border-radius: 999px; padding: 3px 10px; }
 .err { color: var(--red); font-size: 13px; margin: 6px 0 0; }
 .txtbtn { font-size: 17px; color: var(--accent); padding: 0 8px; min-width: 0; }
 .sheet-bar { display: flex; justify-content: space-between; align-items: center; margin: 0 0 6px; }

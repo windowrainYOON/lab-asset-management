@@ -1,0 +1,243 @@
+/* The desktop app's door (POST /api/desk, Authorization: Bearer <Google access token of a member>).
+ * The desktop keeps treating each data book like a Google Sheet: it reads whole books, and writes
+ * Sheets API batchUpdate requests, which are applied here to the tab grids.
+ *
+ * ops: versions → {revs: {book: rev}}
+ *      book {book} → {rev, tabs: [{title, sheetId, v, n}]}
+ *      batch {book, requests} → {rev}
+ *      file {id, name, text} → {} (settings JSON = id config, stock index = id stock, catalog)
+ */
+let tokens = new Map();     // access token -> {email, until}
+
+/** The member e-mail of a Google access token made for the desktop app, else ''. */
+async function tokenEmail(env, token) {
+  const hit = tokens.get(token);
+  if (hit && hit.until > Date.now()) return hit.email;
+  const r = await fetch('https://oauth2.googleapis.com/tokeninfo?access_token=' + encodeURIComponent(token));
+  if (!r.ok) return '';
+  const t = await r.json();
+  const apps = String(env.DESKTOP_CLIENT_ID || '').split(',').filter(Boolean);
+  if (!apps.includes(t.azp || t.aud) || !t.email || String(t.email_verified) !== 'true') return '';
+  if (tokens.size > 200) tokens = new Map();
+  const email = String(t.email).toLowerCase();
+  tokens.set(token, { email, until: Date.now() + Math.min(+t.expires_in || 0, 3600) * 1000 });
+  return email;
+}
+
+/** Stable sheet id for a tab title (the desktop only uses it inside one read-then-write). */
+export function sheetId(title) {
+  let h = 7;
+  for (const ch of title) h = (h * 31 + ch.codePointAt(0)) % 2000000000;
+  return h + 1;
+}
+
+const rev = rows => rows.map(r => r.tab + ':' + r.ver).join('|');
+
+function cellValue(cd) {
+  const u = cd.userEnteredValue;
+  if (!u) return '';
+  if ('stringValue' in u) return u.stringValue;
+  if ('formulaValue' in u) return u.formulaValue;
+  if ('boolValue' in u) return u.boolValue;
+  if ('numberValue' in u) {
+    const kind = cd.userEnteredFormat && cd.userEnteredFormat.numberFormat && cd.userEnteredFormat.numberFormat.type;
+    if (kind === 'DATE' || kind === 'DATE_TIME' || kind === 'TIME') {
+      // Sheets serial day number (1899-12-30 = 0), wall time: kept as {d: 'YYYY-MM-DDTHH:MM:SS'}
+      const ms = Math.round(u.numberValue * 86400000) + Date.UTC(1899, 11, 30);
+      return { d: new Date(ms).toISOString().slice(0, 19) };
+    }
+    return u.numberValue;
+  }
+  return '';
+}
+
+/** Apply Sheets batchUpdate requests to {title: {v, n}} grids (in tab order). Unknown kinds are refused. */
+export function applyRequests(tabs, requests) {
+  const byId = new Map(tabs.map(t => [sheetId(t.title), t]));
+  const get = id => { const t = byId.get(id); if (!t) throw new Error('no sheet ' + id); return t; };
+  for (const req of requests) {
+    const [kind] = Object.keys(req);
+    const q = req[kind];
+    if (kind === 'appendDimension' || kind === 'updateDimensionProperties') continue;   // grids grow by themselves
+    if (kind === 'addSheet') {
+      const t = { title: q.properties.title, v: [], n: {}, isNew: true };
+      if (tabs.some(x => x.title === t.title)) throw new Error('sheet exists ' + t.title);
+      tabs.splice(q.properties.index ?? tabs.length, 0, t);
+      byId.set(q.properties.sheetId, t);
+    } else if (kind === 'deleteSheet') {
+      const t = get(q.sheetId);
+      tabs.splice(tabs.indexOf(t), 1);
+      t.deleted = true;
+    } else if (kind === 'updateSheetProperties') {
+      if (q.properties.title) get(q.properties.sheetId).rename = q.properties.title;
+    } else if (kind === 'updateCells') {
+      const t = get(q.start.sheetId);
+      const fields = String(q.fields || 'userEnteredValue');
+      (q.rows || []).forEach((row, i) => (row.values || []).forEach((cd, j) => {
+        const r = q.start.rowIndex + i, c = q.start.columnIndex + j;
+        if (/userEnteredValue/.test(fields)) {
+          while (t.v.length <= r) t.v.push([]);
+          while (t.v[r].length <= c) t.v[r].push('');
+          t.v[r][c] = cellValue(cd);
+        }
+        if (/\bnote\b/.test(fields)) {
+          const k = (r + 1) + ':' + (c + 1);
+          if (cd.note) t.n[k] = cd.note; else delete t.n[k];
+        }
+      }));
+      t.dirty = true;
+    } else if (kind === 'insertDimension' || kind === 'deleteDimension') {
+      const t = get(q.range.sheetId);
+      const { startIndex: s, endIndex: e, dimension } = q.range;
+      const k = e - s;
+      const moveNotes = f => { const n = {}; for (const [key, v] of Object.entries(t.n)) { const m = f(...key.split(':').map(Number)); if (m) n[m] = v; } t.n = n; };
+      if (dimension === 'ROWS') {
+        if (kind === 'insertDimension') { t.v.splice(s, 0, ...Array.from({ length: k }, () => [])); moveNotes((r, c) => (r > s ? (r + k) : r) + ':' + c); }
+        else { t.v.splice(s, k); moveNotes((r, c) => (r <= s ? r + ':' + c : r > e ? (r - k) + ':' + c : null)); }
+      } else {
+        for (const row of t.v) { if (kind === 'insertDimension') row.splice(s, 0, ...Array(k).fill('')); else row.splice(s, k); }
+        moveNotes((r, c) => (kind === 'insertDimension' ? r + ':' + (c > s ? c + k : c) : c <= s ? r + ':' + c : c > e ? r + ':' + (c - k) : null));
+      }
+      t.dirty = true;
+    } else throw new Error('unsupported request ' + kind);
+  }
+  return tabs;
+}
+
+/** Google 계정 tab rows [account, name, linked at, device]: unlink accounts, follow renames, drop removed members. */
+export function editLinks(rows, { unlink = [], renames = [], removed = [] }) {
+  const gone = new Set(unlink.map(e => String(e).toLowerCase()));
+  const to = new Map(renames);
+  return rows.filter(r => !gone.has(String(r[0] || '').toLowerCase()) && !removed.includes(r[1]))
+    .map(r => to.has(r[1]) ? [r[0], to.get(r[1])].concat(r.slice(2)) : r);
+}
+
+async function readBook(env, book) {
+  const rows = (await env.DB.prepare('SELECT tab, pos, grid, ver FROM tabs WHERE book = ? ORDER BY pos').bind(book).all()).results;
+  return rows;
+}
+
+/** Keep what only the server makes in the settings JSON when the desktop sends its copy. */
+function mergeConfig(oldText, newText) {
+  const cfg = JSON.parse(newText);
+  let old = {};
+  try { old = JSON.parse(oldText || '{}'); } catch (e) { /* replace */ }
+  if (old.notice_vote && old.notice_vote.key && !(cfg.notice_vote && cfg.notice_vote.key)) {
+    cfg.notice_vote = Object.assign({}, cfg.notice_vote, { key: old.notice_vote.key });
+  }
+  cfg.webapp = Object.assign({}, cfg.webapp, { stock_index: 'stock' });   // the index the desktop sends here
+  return JSON.stringify(cfg);
+}
+
+export async function desk(request, env) {
+  const json = (o, s) => new Response(JSON.stringify(o), { status: s || 200, headers: { 'Content-Type': 'application/json; charset=utf-8' } });
+  const token = (request.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '');
+  // local testing only (wrangler dev, .dev.vars): token "dev" = DEV_DESK_EMAIL
+  const local = /^(localhost|127\.0\.0\.1)$/.test(new URL(request.url).hostname);
+  const email = local && env.DEV_DESK_EMAIL && token === 'dev' ? env.DEV_DESK_EMAIL : token && await tokenEmail(env, token);
+  if (!email) return json({ ok: false, error: 'Google 로그인을 확인하지 못했어요.', code: 'auth' }, 401);
+  const cfgRow = await env.DB.prepare("SELECT text FROM files WHERE id = 'config'").first();
+  const members = cfgRow ? (JSON.parse(cfgRow.text).members || []) : [];
+  // Before the first settings file arrives only the lab owner account may send it; after that, members.
+  let member = members.find(m => String(m.email || '').toLowerCase() === email);
+  if (!member) {   // a Google account linked on a phone (db tab 'Google 계정': account, name, …)
+    const t = await env.DB.prepare("SELECT grid FROM tabs WHERE book = 'db' AND tab = 'Google 계정'").first();
+    const row = t && JSON.parse(t.grid).v.slice(1).find(r => String(r[0] || '').toLowerCase() === email);
+    member = row && members.find(m => m.name === row[1]);
+  }
+  if (!cfgRow && email !== String(env.OWNER_EMAIL || env.DEV_DESK_EMAIL || '').toLowerCase()) {
+    return json({ ok: false, error: '처음 설정은 연구실 주인 계정으로 보내 주세요.', code: 'not_owner' }, 403);
+  }
+  if (cfgRow && !member) return json({ ok: false, error: '연구실 구성원 목록에 없는 계정이에요: ' + email, code: 'not_member' }, 403);
+  const who = member ? member.name : email;
+  const body = await request.json();
+  const at = new Date().toISOString();
+
+  if (body.op === 'versions') {
+    const rows = (await env.DB.prepare('SELECT book, tab, ver FROM tabs ORDER BY book, pos').all()).results;
+    const revs = {};
+    for (const r of rows) revs[r.book] = (revs[r.book] ? revs[r.book] + '|' : '') + r.tab + ':' + r.ver;
+    return json({ ok: true, revs });
+  }
+  if (body.op === 'book') {
+    const rows = await readBook(env, body.book);
+    return json({ ok: true, rev: rev(rows), tabs: rows.map(r => Object.assign({ title: r.tab, sheetId: sheetId(r.tab) }, JSON.parse(r.grid))) });
+  }
+  if (body.op === 'batch') {
+    for (let attempt = 0; ; attempt++) {
+      const rows = await readBook(env, body.book);
+      const tabs = rows.map(r => Object.assign({ title: r.tab, ver: r.ver }, JSON.parse(r.grid)));
+      const all = tabs.slice();
+      try { applyRequests(tabs, body.requests || []); } catch (e) { return json({ ok: false, error: String(e.message || e), code: 'bad_request' }, 400); }
+      const st = [];
+      for (const t of all.concat(tabs.filter(x => x.isNew))) {
+        if (t.deleted) { st.push(env.DB.prepare('DELETE FROM tabs WHERE book = ? AND tab = ?').bind(body.book, t.title)); continue; }
+        const pos = tabs.indexOf(t);
+        const grid = JSON.stringify({ v: t.v, n: t.n });
+        if (t.isNew) st.push(env.DB.prepare('INSERT INTO tabs (book, tab, pos, grid, ver, updated_at, updated_by) VALUES (?, ?, ?, ?, 1, ?, ?)').bind(body.book, t.rename || t.title, pos, grid, at, who));
+        else if (t.dirty || t.rename || pos !== rows.find(r => r.tab === t.title).pos) {
+          st.push(env.DB.prepare('UPDATE tabs SET tab = ?, pos = ?, grid = ?, ver = ?, updated_at = ?, updated_by = ? WHERE book = ? AND tab = ?')
+            .bind(t.rename || t.title, pos, grid, t.ver + 1, at, who, body.book, t.title));
+        }
+      }
+      try {
+        if (st.length) await env.DB.batch(st);
+        return json({ ok: true, rev: rev(await readBook(env, body.book)) });
+      } catch (e) {
+        if (attempt < 4 && /conflict|UNIQUE/.test(String(e && e.message || e))) continue;
+        throw e;
+      }
+    }
+  }
+  if (body.op === 'links') {
+    const t = await env.DB.prepare("SELECT grid FROM tabs WHERE book = 'db' AND tab = 'Google 계정'").first();
+    const rows = t ? JSON.parse(t.grid).v.slice(1) : [];
+    return json({ ok: true, links: rows.filter(r => r[0]).map(r => ({ email: r[0], name: r[1], at: r[2] || '', device: r[3] || '' })) });
+  }
+  // unlink: managers only (the 구성원 관리 popover). relink: renames / removed members when 구성원 관리 is saved.
+  if (body.op === 'unlink' || body.op === 'relink') {
+    if (body.op === 'unlink' && !member.manager) return json({ ok: false, error: '연결은 매니저만 끊을 수 있어요.', code: 'not_manager' }, 403);
+    const edit = body.op === 'unlink' ? { unlink: [String(body.email || '')] }
+      : { renames: (body.renames || []).map(p => [String(p[0]), String(p[1])]), removed: (body.removed || []).map(String) };
+    for (let attempt = 0; ; attempt++) {
+      const t = await env.DB.prepare("SELECT grid, ver FROM tabs WHERE book = 'db' AND tab = 'Google 계정'").first();
+      if (!t) return json({ ok: true, changed: 0 });
+      const g = JSON.parse(t.grid);
+      const rows = editLinks(g.v.slice(1), edit);
+      const changed = JSON.stringify(rows) !== JSON.stringify(g.v.slice(1));
+      if (!changed) return json({ ok: true, changed: 0 });
+      const before = g.v.length - 1;
+      g.v = [g.v[0]].concat(rows);
+      const audit = [at, who, 'desktop', 'Google 연결 ' + (body.op === 'unlink' ? '끊기' : '이름 반영'), 'Google 계정', '', JSON.stringify(edit), String(rows.length) + '/' + before];
+      try {
+        await env.DB.batch([
+          env.DB.prepare("UPDATE tabs SET grid = ?, ver = ?, updated_at = ?, updated_by = ? WHERE book = 'db' AND tab = 'Google 계정'").bind(JSON.stringify(g), t.ver + 1, at, who),
+          env.DB.prepare("INSERT INTO logs (book, tab, row, at) VALUES ('db', '감사로그', ?, ?)").bind(JSON.stringify(audit), at)]);
+        return json({ ok: true, changed: before - rows.length || 1 });
+      } catch (e) {
+        if (attempt < 4 && /conflict/.test(String(e && e.message || e))) continue;
+        throw e;
+      }
+    }
+  }
+  if (body.op === 'dump') {   // weekly copy on the Mac: everything but the logs, cache and secrets
+    const [tabs, files, props] = await env.DB.batch([
+      env.DB.prepare('SELECT book, tab, pos, grid, ver, updated_at, updated_by FROM tabs ORDER BY book, pos'),
+      env.DB.prepare("SELECT id, name, mime, text, ver, updated_at FROM files WHERE id NOT LIKE 'calendar:%'"),
+      env.DB.prepare('SELECT k, v FROM props')]);
+    return json({ ok: true, at, tabs: tabs.results, files: files.results, props: props.results });
+  }
+  if (body.op === 'file') {
+    const id = String(body.id || '');
+    if (!/^(config|stock|catalog)$/.test(id)) return json({ ok: false, error: 'unknown file', code: 'bad_request' }, 400);
+    let text = String(body.text || '');
+    const old = await env.DB.prepare('SELECT text FROM files WHERE id = ?').bind(id).first();
+    if (id === 'config') text = mergeConfig(old && old.text, text);
+    if (old && old.text === text) return json({ ok: true, same: true });
+    await env.DB.prepare("INSERT INTO files (id, name, mime, text, ver, updated_at) VALUES (?, ?, 'application/json', ?, 1, ?) " +
+      'ON CONFLICT(id) DO UPDATE SET name = excluded.name, text = excluded.text, ver = files.ver + 1, updated_at = excluded.updated_at')
+      .bind(id, String(body.name || id), text, at).run();
+    return json({ ok: true });
+  }
+  return json({ ok: false, error: 'unknown op', code: 'bad_request' }, 400);
+}

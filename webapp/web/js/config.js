@@ -1,4 +1,2 @@
-/* The only setting: the Apps Script web app address (…/exec). No keys or file ids go here. */
-window.LAB_CONFIG = {
-  apiUrl: 'https://script.google.com/macros/s/AKfycbxd7ayp-QakU6RIcldfoTwOFFxXxHJxW0pvYU5sm8UPf5RcbwWKVc-aTmxD3qvavkp2LA/exec'
-};
+/* The lab server answers /js/config.js itself (server address + Google client id). This file is only a fallback. */
+window.LAB_CONFIG = { apiUrl: '/api' };

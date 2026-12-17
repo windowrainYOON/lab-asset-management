@@ -172,8 +172,6 @@ function load(opts) {
       remove: (calId, id) => { const l = (opts.calendars || {})[calId] || []; const i = l.findIndex(e => e.id === id); if (i >= 0) l.splice(i, 1); }
     } },
     MailApp: { sendEmail: m => { mails.push(m); } },
-    ContentService: { createTextOutput: t => ({ text: t, setMimeType() { return this; } }), MimeType: { JSON: 'json' } },
-    ScriptApp: {},
     Logger: { log: () => {} }
   };
   vm.createContext(ctx);
@@ -193,14 +191,8 @@ function load(opts) {
       FakeDate.UTC = RealDate.UTC; FakeDate.parse = RealDate.parse; FakeDate.now = function () { return __clock(); };
       Date = FakeDate;
     })();`, Object.assign(ctx, { __clock: () => clock.getTime() }));
-  // private/Private.gs stand-in (the real one is gitignored)
-  if (opts.private) vm.runInContext('var PRIVATE_ = ' + JSON.stringify(opts.private) + ';', ctx);
-  if (opts.bundle) {
-    vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'paste', 'Code.gs'), 'utf8'), ctx, { filename: 'Code.gs' });
-  } else {
-    for (const f of fs.readdirSync(SERVER).filter(f => f.endsWith('.gs')).sort()) {
-      vm.runInContext(fs.readFileSync(path.join(SERVER, f), 'utf8'), ctx, { filename: f });
-    }
+  for (const f of fs.readdirSync(SERVER).filter(f => f.endsWith('.gs')).sort()) {
+    vm.runInContext(fs.readFileSync(path.join(SERVER, f), 'utf8'), ctx, { filename: f });
   }
   if (opts.ids) vm.runInContext('DEFAULT_IDS = ' + JSON.stringify(opts.ids), ctx);
   props.CONFIG_FILE_ID = props.CONFIG_FILE_ID || opts.configId || 'CONFIG';
@@ -210,6 +202,9 @@ function load(opts) {
     setNow: d => { clock = new Date(d); },
     setConfig: cfg => { files[opts.configId || 'CONFIG'].text = JSON.stringify(cfg); delete cache.config; },
     call: body => JSON.parse(JSON.stringify(ctx.handle_(body))),
+    // the lab password step on its own (the phone reaches it through google.pin)
+    enter: body => { try { return JSON.parse(JSON.stringify(ctx.ok_(ctx.enter_(body)))); } catch (e) { if (!e.userFacing) throw e; return { ok: false, code: e.code, error: e.message }; } },
+    google: (email, body) => { ctx.VERIFIED_EMAIL_ = email; try { return JSON.parse(JSON.stringify(ctx.handle_(Object.assign({ action: 'google' }, body)))); } finally { delete ctx.VERIFIED_EMAIL_; } },
     run: code => vm.runInContext(code, ctx)
   };
 }
