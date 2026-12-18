@@ -26,3 +26,7 @@ CREATE TABLE IF NOT EXISTS secrets (k TEXT PRIMARY KEY, v TEXT);
 -- holding the sync lease (props STOCK_LEASE) writes here; edits wait in the db tab '재고 수정'.
 CREATE TABLE IF NOT EXISTS stock_files (
   id TEXT PRIMARY KEY, name TEXT, folder TEXT, data TEXT NOT NULL, rev TEXT, ver INTEGER NOT NULL DEFAULT 1, synced_at TEXT);
+
+-- Agent tokens (2026-12-18, mcp.js): one lab member each, read or write; only the SHA-256 is kept.
+CREATE TABLE IF NOT EXISTS agent_tokens (id TEXT PRIMARY KEY, name TEXT NOT NULL, member TEXT NOT NULL,
+  scope TEXT NOT NULL, hash TEXT NOT NULL UNIQUE, created_at TEXT, created_by TEXT, expires_at TEXT, last_used TEXT, revoked_at TEXT);

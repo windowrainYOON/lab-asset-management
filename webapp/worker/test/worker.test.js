@@ -163,6 +163,10 @@ test('stock: one syncing Mac at a time; phone edits wait, become conflicts, get 
   assert.ok((await desk(A, { op: 'file', id: 'stock', name: 'idx', text: JSON.stringify(idx) })).ok);
   const cfgText = env.DB.sql.prepare("SELECT text FROM files WHERE id = 'config'").get().text;
   assert.ok((await desk(A, { op: 'file', id: 'config', name: 'cfg', text: cfgText })).ok);   // webapp.stock_index = 'stock'
+  const got = await desk(A, { op: 'file_get', id: 'config' });                // every Mac reads the settings from here
+  assert.strictEqual(JSON.parse(got.text).webapp.stock_index, 'stock');
+  const again = await desk(A, { op: 'file', id: 'config', name: 'cfg', text: got.text });
+  assert.deepStrictEqual([again.same, again.ver], [true, got.ver]);
   const as = await enter(env, '이서연');
   let r = await as({ action: 'stock.search', q: '' + 'gfp' });
   assert.deepStrictEqual(r.items.map(x => x.name), ['GFP mRNA']);            // somebody else's personal item shows

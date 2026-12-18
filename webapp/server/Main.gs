@@ -46,6 +46,17 @@ function actions_() {
   'order.update': { fn: orderUpdate_ },
   'order.status': { fn: orderStatus_ },
   'budget.mine': { fn: budgetMine_ },
+  'duty.list': { fn: dutyList_ },
+  'duty.create': { fn: dutyCreate_ },
+  'duty.order': { fn: dutyOrder_ },
+  'duty.remove': { fn: dutyRemove_ },
+  'duty.restart': { fn: dutyRestart_ },
+  'duty.swap': { fn: dutySwap_ },
+  'duty.standIn': { fn: dutyStandIn_ },
+  'duty.cancelStandIn': { fn: dutyCancelStandIn_ },
+  'duty.useCard': { fn: dutyUseCard_ },
+  'duty.card': { fn: dutyCard_ },
+  'attendance.set': { fn: attendanceSet_ },
   'budget.lab': { fn: budgetLab_ },
   'cache.clear': { fn: function () { clearCaches_(); return { cleared: true }; } }
   };
@@ -77,6 +88,25 @@ function handle_(body) {
     }
     console.error(err && err.stack || err);
     return { ok: false, error: '서버에서 문제가 생겼어요. 잠시 뒤 다시 해 주세요.', code: 'server' };
+  }
+}
+
+/** An agent (POST /mcp): the Worker checked its token, which acts as the member `name`. Same rules as the
+ * phone (no lab password key); `device` = 'agent:<token name>' shows in the 감사로그. */
+function handleAgent_(body, name, device) {
+  READ_CACHE_ = {};
+  try {
+    var spec = actions_()[String(body.action || '')];
+    if (!spec || spec.member === false || body.action === 'batch') throw fail_('알 수 없는 요청이에요.', 'bad_request');
+    var member = memberByName_(name);
+    if (!member) throw fail_('연구실 구성원 목록에 없는 이름이에요: ' + name, 'need_member');
+    var res = ok_(spec.fn(body, member, device));
+    if (NOT_WRITES_.indexOf(body.action) < 0) markOwnChange_(member.name);
+    return res;
+  } catch (err) {
+    if (err && err.userFacing) return { ok: false, error: err.message, code: err.code };
+    console.error(err && err.stack || err);
+    return { ok: false, error: '서버에서 문제가 생겼어요.', code: 'server' };
   }
 }
 
@@ -117,11 +147,11 @@ function clearCaches_() {
 // Actions that change nothing the 요약 shows (anything else marks the caller's own 요약 for live reading).
 var NOT_WRITES_ = ['home', 'batch', 'widget', 'tap', 'tap.switch', 'attendance.month', 'schedule.range', 'equipment.list',
                    'reservation.list', 'work.board', 'request.list', 'notice.list', 'order.list', 'budget.lab', 'budget.mine',
-                   'work.guide', 'stock.search', 'leave.list'];
+                   'work.guide', 'stock.search', 'leave.list', 'duty.list'];
 
 // Reads only: no writes, and not notice.get (opening a notice marks it read).
 var BATCH_READS_ = ['home', 'attendance.month', 'schedule.range', 'equipment.list', 'reservation.list',
-                    'work.board', 'request.list', 'notice.list', 'order.list', 'budget.lab', 'budget.mine', 'stock.search'];
+                    'work.board', 'request.list', 'notice.list', 'order.list', 'budget.lab', 'budget.mine', 'stock.search', 'duty.list'];
 
 /** action batch: {calls: [{action, data}]} → {results: [{ok, ...}]}, one result per call, in order. */
 function batch_(body, member, device) {

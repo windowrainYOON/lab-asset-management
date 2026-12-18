@@ -5,13 +5,13 @@
 const fs = require('fs');
 const path = require('path');
 const root = path.join(__dirname, '..');
-const ORDER = ['Util', 'Config', 'Table', 'Auth', 'Db', 'Sdm', 'Attendance', 'Reservations', 'Work', 'Guide', 'Requests', 'Notices', 'Orders', 'Budget', 'Schedule', 'Leave', 'Stock', 'Briefing', 'Main'];
+const ORDER = ['Util', 'Config', 'Table', 'Auth', 'Db', 'Sdm', 'Attendance', 'Reservations', 'Work', 'Duty', 'Guide', 'Requests', 'Notices', 'Orders', 'Budget', 'Schedule', 'Leave', 'Stock', 'Briefing', 'Main'];
 const have = fs.readdirSync(path.join(root, 'server')).filter(f => f.endsWith('.gs')).map(f => f.slice(0, -3));
 const missing = have.filter(f => !ORDER.includes(f));
 if (missing.length) throw new Error('add to ORDER: ' + missing.join(', '));
 const SERVICES = ['Utilities', 'PropertiesService', 'CacheService', 'LockService', 'SpreadsheetApp', 'DriveApp',
   'Calendar', 'MailApp', 'Logger', 'console', 'VERIFIED_EMAIL_'];
-const ENTRY = ['handle_', 'buildBriefings', 'briefingMorning', 'checkBriefings', 'sendPendingRequestMails',
+const ENTRY = ['handle_', 'handleAgent_', 'dutyLayout_', 'buildBriefings', 'briefingMorning', 'checkBriefings', 'sendPendingRequestMails',
   'sendPendingNoticeMails', 'labCalendars_', 'config_', 'HOLIDAY_CALENDARS'];
 let out = '// Made by tools/bundle-worker.js from server/*.gs. Do not edit.\n/* eslint-disable */\n';
 out += 'export function makeServer(G) {\n  const { ' + SERVICES.join(', ') + ' } = G;\n';

@@ -936,5 +936,73 @@ test('재고 찾기: everyone\'s items from the desktop index, my own first; no 
   assert.deepStrictEqual(h.as('가나다', { action: 'stock.search', q: '-20 actin' }).items.map(x => x.name), ['Anti-Actin']);
 });
 
+// ---- 당번 rules on the server (Duty.gs, 2026-12-18) ----
+function dutyTasks(h) {
+  return h.as('가나다', { action: 'duty.list', limit: 99 }).projects[0].turns.map(t => t.date + ' ' + t.people.join('+'));
+}
+test('당번 layout: fill wraps round so every turn keeps its head count; relay keeps the turn on now', () => {
+  const h = fresh();
+  const L = b => JSON.parse(JSON.stringify(h.ctx.dutyLayout_(b)));
+  const P = { id: 'p1', name: 'x', kind: 'rotation', members: ['A', 'B', 'C'], freq: 'weekly', start: '2026-11-02',
+              until: '2026-2', perTurn: 2, every: 1, cards: {} };
+  let r = L({ layout: 'fill', project: P, tasks: [], start: '2026-11-04', end: '2026-11-30' });
+  assert.deepStrictEqual(r.tasks.map(t => t.date + ' ' + t.assignee),
+    ['2026-11-02 A, B', '2026-11-09 C, A', '2026-11-16 B, C', '2026-11-23 A, B', '2026-11-30 C, A']);
+  const done = r.tasks.map((t, i) => i === 0 ? Object.assign({}, t, { done: true }) : t);
+  r = L({ layout: 'relay', project: Object.assign({}, P, { members: ['C', 'B', 'A'] }), tasks: done, today: '2026-11-10' });
+  const open = r.tasks.filter(t => !t.done).map(t => t.date + ' ' + t.assignee);
+  assert.deepStrictEqual(open.slice(0, 3), ['2026-11-09 C, A', '2026-11-16 A, C', '2026-11-23 B, A']);
+  r = L({ layout: 'fill', project: Object.assign({}, P, { freq: 'monthly', perTurn: 1 }), tasks: [], start: '2026-01-31', end: '2026-04-30' });
+  assert.deepStrictEqual(r.tasks.map(t => t.date), ['2026-01-31', '2026-02-28', '2026-03-31', '2026-04-30']);
+  r = L({ layout: 'remove', project: P, tasks: done, name: 'C', today: '2026-11-10' });
+  assert.strictEqual(r.tasks.filter(t => !t.done)[0].assignee, 'B, A');   // C's place on the turn now: the next person
+  assert.ok(r.tasks.every(t => !/C/.test(t.assignee)));
+});
+test('당번 actions: create, swap, stand-in + card, use card, order change clears trades, restart; rights', () => {
+  const h = fresh({ config: managerConfig() });   // 라마바 = manager
+  h.setNow('2026-11-11T09:00:00+09:00');
+  let r = h.as('가나다', { action: 'duty.create', name: '분리수거', members: ['가나다', '라마바', '사아자'], freq: 'weekly', start: '2026-11-11', until: '2026-2' });
+  assert.ok(r.ok, JSON.stringify(r));
+  const pid = r.id;
+  const list = () => h.as('라마바', { action: 'duty.list', projectId: pid, limit: 99 }).projects[0];
+  let ts = list().turns;
+  assert.deepStrictEqual(ts.slice(0, 3).map(t => t.date + ' ' + t.people[0]), ['2026-11-09 가나다', '2026-11-16 라마바', '2026-11-23 사아자']);
+  r = h.as('사아자', { action: 'duty.swap', a: { id: ts[0].id, name: '가나다' }, b: { id: ts[2].id, name: '사아자' } });
+  assert.ok(r.ok, JSON.stringify(r));                                    // anyone may trade
+  assert.deepStrictEqual(list().turns.slice(0, 3).map(t => t.people[0]), ['사아자', '라마바', '가나다']);
+  assert.strictEqual(h.as('가나다', { action: 'duty.standIn', id: ts[1].id, original: '라마바', sub: '가나다' }).code, 'not_manager');
+  r = h.as('라마바', { action: 'duty.standIn', id: ts[1].id, original: '라마바', sub: '가나다' });
+  assert.ok(r.ok, JSON.stringify(r));
+  let p = list();
+  assert.deepStrictEqual(p.cards, { '가나다>라마바': 1 });
+  assert.strictEqual(p.turns[1].standIn, '라마바');
+  assert.strictEqual(h.as('가나다', { action: 'duty.list', projectId: pid }).projects[0].turns[1].standIn, true);   // members: only a mark
+  r = h.as('가나다', { action: 'duty.useCard', id: p.turns[2].id, holder: '가나다', target: '라마바' });
+  assert.ok(r.ok, JSON.stringify(r));
+  p = list();
+  assert.deepStrictEqual([p.turns[2].people[0], p.cards], ['라마바', {}]);
+  assert.strictEqual(h.as('가나다', { action: 'duty.useCard', id: p.turns[2].id, holder: '가나다', target: '라마바' }).code, 'rule');
+  r = h.as('가나다', { action: 'duty.order', projectId: pid, members: ['사아자', '가나다', '라마바'] });
+  assert.ok(r.ok, JSON.stringify(r));
+  p = list();   // turn on now (사아자 after the trade) stays; after it: 가나다, 라마바, 사아자 … from the new order
+  assert.deepStrictEqual(p.turns.slice(0, 4).map(t => t.people[0]), ['사아자', '가나다', '라마바', '사아자']);
+  assert.ok(p.turns.every(t => !t.standIn));
+  assert.strictEqual(h.as('라마바', { action: 'duty.restart', projectId: pid, start: '2026-11-25', first: '라마바' }).ok, true);
+  p = list();
+  assert.deepStrictEqual(p.turns.slice(0, 2).map(t => t.date + ' ' + t.people[0]), ['2026-11-23 라마바', '2026-11-30 사아자']);
+  // someone outside the 업무 cannot change its order
+  h.as('라마바', { action: 'duty.remove', projectId: pid, name: '사아자' });
+  assert.strictEqual(h.as('사아자', { action: 'duty.order', projectId: pid, members: ['가나다'] }).code, 'rule');
+  const audit = h.books.DBX.getSheetByName('감사로그').data.map(r => r[3]);
+  assert.ok(audit.includes('당번 바꾸기') && audit.includes('대신 서기') && audit.includes('순번 처음부터 다시'));
+});
+test('출퇴근 고치기 (attendance.set): managers only, one cell as written', () => {
+  const h = fresh({ config: managerConfig(), props: { DB_SHEET_ID: 'DBX', ALLOW_PLAIN_TAP: '1' } });
+  assert.strictEqual(h.as('가나다', { action: 'attendance.set', name: '라마바', date: '2026-11-03', value: '연차' }).code, 'not_manager');
+  const r = h.as('라마바', { action: 'attendance.set', name: '가나다', date: '2026-11-03', value: '09:01-18:00' });
+  assert.ok(r.ok, JSON.stringify(r));
+  assert.strictEqual(h.books.ATT.getSheetByName('2026-11').data[3][2], '09:01-18:00');
+});
+
 console.log(`\n${count - failures}/${count} passed`);
 process.exit(failures ? 1 : 0);
