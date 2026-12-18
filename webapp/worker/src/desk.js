@@ -5,7 +5,10 @@
  * ops: versions → {revs: {book: rev}}
  *      book {book} → {rev, tabs: [{title, sheetId, v, n}]}
  *      batch {book, requests} → {rev}
- *      file {id, name, text} → {} (settings JSON = id config, stock index = id stock, catalog)
+ *      file {id, name, text} → {ver} (settings JSON = id config, stock index = id stock, catalog)
+ *      file_get {id: config} → {text, ver}: the shared settings live only here (every Mac reads them)
+ *      duty_layout {layout, project, tasks, …} → {project, tasks}: 당번 turns laid out by server/Duty.gs (nothing saved)
+ *      agent_list · agent_create {name, member, scope, days} → {token} · agent_revoke {id}: managers (mcp.js)
  *
  * Stock files (Dropbox, 2026-12-17): every Mac reads its copy here; edits wait in the db tab '재고 수정'
  * until the Mac holding the sync lease writes them into the Dropbox files (desktop core/stock_sync.py).
@@ -17,6 +20,8 @@
  *      stock_put {mac, files, removed, done, conflicts} → the lease holder's sync result
  *      stock_resolve {id, pick: 'dropbox'|'mine'} → the editor, the file's owner or a manager
  */
+import { agentOps } from './mcp.js';
+
 const EDITS_TAB = '재고 수정';
 const EDITS_HEAD = ['ID', '파일', '수정', '누가', '어디서', '언제', '상태', 'Dropbox 값'];
 const EDIT_KEYS = { ID: 'id', '파일': 'file_id', '수정': 'op', '누가': 'who', '어디서': 'src', '언제': 'at', '상태': 'state', 'Dropbox 값': 'cur' };
@@ -218,7 +223,7 @@ function mergeConfig(oldText, newText) {
   return JSON.stringify(cfg);
 }
 
-export async function desk(request, env) {
+export async function desk(request, env, run) {
   const json = (o, s) => new Response(JSON.stringify(o), { status: s || 200, headers: { 'Content-Type': 'application/json; charset=utf-8' } });
   const token = (request.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '');
   // local testing only (wrangler dev, .dev.vars): token "dev" = DEV_DESK_EMAIL
@@ -242,6 +247,15 @@ export async function desk(request, env) {
   const body = await request.json();
   const at = new Date().toISOString();
 
+  if (/^agent_/.test(body.op)) {
+    const out = await agentOps(env, body, member, who);
+    if (out) return json(out, out.ok ? 200 : 403);
+  }
+  // 당번 layout (2026-12-18): the one place turns are laid out; the desktop app sends its project and tasks
+  if (body.op === 'duty_layout') {
+    const { result } = await run(env, s => { try { return { ok: true, ...s.dutyLayout_(body) }; } catch (e) { return { ok: false, error: e.message || String(e), code: e.code || 'server' }; } }, { dry: true });
+    return json(result, result.ok ? 200 : 400);
+  }
   if (body.op === 'versions') {
     const rows = (await env.DB.prepare('SELECT book, tab, ver FROM tabs ORDER BY book, pos').all()).results;
     const revs = {};
@@ -320,13 +334,19 @@ export async function desk(request, env) {
     const id = String(body.id || '');
     if (!/^(config|stock|catalog)$/.test(id)) return json({ ok: false, error: 'unknown file', code: 'bad_request' }, 400);
     let text = String(body.text || '');
-    const old = await env.DB.prepare('SELECT text FROM files WHERE id = ?').bind(id).first();
+    const old = await env.DB.prepare('SELECT text, ver FROM files WHERE id = ?').bind(id).first();
     if (id === 'config') text = mergeConfig(old && old.text, text);
-    if (old && old.text === text) return json({ ok: true, same: true });
+    if (old && old.text === text) return json({ ok: true, same: true, ver: old.ver });
     await env.DB.prepare("INSERT INTO files (id, name, mime, text, ver, updated_at) VALUES (?, ?, 'application/json', ?, 1, ?) " +
       'ON CONFLICT(id) DO UPDATE SET name = excluded.name, text = excluded.text, ver = files.ver + 1, updated_at = excluded.updated_at')
       .bind(id, String(body.name || id), text, at).run();
-    return json({ ok: true });
+    return json({ ok: true, ver: old ? old.ver + 1 : 1 });
+  }
+  if (body.op === 'file_get') {   // the shared settings live here (2026-12-17): every Mac reads them
+    const id = String(body.id || '');
+    if (id !== 'config') return json({ ok: false, error: 'unknown file', code: 'bad_request' }, 400);
+    const row = await env.DB.prepare('SELECT text, ver FROM files WHERE id = ?').bind(id).first();
+    return json({ ok: true, text: row ? row.text : '', ver: row ? row.ver : 0 });
   }
   if (String(body.op || '').startsWith('stock_')) return json(await stockOp(env, body, member, who, at), 200);
   return json({ ok: false, error: 'unknown op', code: 'bad_request' }, 400);

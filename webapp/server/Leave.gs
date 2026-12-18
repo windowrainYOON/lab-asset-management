@@ -84,6 +84,24 @@ function leaveCreate_(body, member, device) {
   });
 }
 
+/** action attendance.set: {name, date, value} — a manager writes one cell of the 출퇴근 기록 as it is
+ * ('09:12-18:30', '연차', '출장', '' to clear). */
+function attendanceSet_(body, member, device) {
+  if (!member.manager) throw fail_('출퇴근 기록은 매니저만 고칠 수 있어요.', 'not_manager');
+  var who = memberByName_(body.name);
+  if (!who) throw fail_('연구실 구성원이 아니에요: ' + body.name, 'rule');
+  var ymd = parseYmd_(body.date);
+  if (!ymd) throw fail_('날짜를 골라 주세요.', 'rule');
+  var value = String(body.value == null ? '' : body.value).trim().slice(0, 100);
+  return withLock_(function () {
+    var slot = attSlot_(book_('attendance'), ymd, who, device, true);
+    audit_(member.name, device, '출퇴근 고치기', '출퇴근 기록', ymd + ' ' + who.name, { value: slot.value }, { value: value });
+    setSlot_(slot, value);
+    flushRole_('attendance');
+    return { name: who.name, date: ymd, before: slot.value, value: value };
+  });
+}
+
 /** action leave.cancel: {id: ymd} — takes the 휴가 word off my cell; a clock-in stays. */
 function leaveCancel_(body, member, device) {
   var ymd = String(body.id || '');

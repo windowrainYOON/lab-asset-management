@@ -3,6 +3,7 @@
 import { makeServer } from './server.gen.js';
 import { Snapshot } from './gas.js';
 import { desk } from './desk.js';
+import { mcp } from './mcp.js';
 import { verifyIdToken, ownerStart, ownerCallback, flushOutbox, refreshCalendars } from './google.js';
 
 const snap = new Snapshot();
@@ -15,7 +16,7 @@ export async function run(env, fn, opts = {}) {
     gas.verifiedEmail = opts.email || '';
     const result = fn(makeServer(gas.services()));
     const writes = gas.statements(env.DB, opts.who || '');
-    if (!writes.length) return { result, mails: 0 };
+    if (!writes.length || opts.dry) return { result, mails: 0 };   // dry: an agent's preview, nothing saved
     try {
       await env.DB.batch(writes);
       return { result, mails: gas.outbox.length };
@@ -59,11 +60,12 @@ export default {
       if (request.method === 'POST') return api(request, env, ctx);
     }
     if (url.pathname === '/api/desk' && request.method === 'POST') {
-      try { return await desk(request, env); } catch (e) {
+      try { return await desk(request, env, run); } catch (e) {
         console.error(e && e.stack || e);
         return json({ ok: false, error: String(e && e.message || e), code: 'server' }, 500);
       }
     }
+    if (url.pathname === '/mcp') return mcp(request, env, ctx, run, flushOutbox);
     if (url.pathname === '/js/config.js') {
       let js = 'window.LAB_CONFIG = ' + JSON.stringify({ apiUrl: '/api', googleClientId: env.GOOGLE_CLIENT_ID || '' }) + ';';
       if (env.DEV_GOOGLE_EMAIL && /^(localhost|127\.0\.0\.1)$/.test(url.hostname)) {   // local testing: a stand-in Google button
