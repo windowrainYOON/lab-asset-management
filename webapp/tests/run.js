@@ -871,28 +871,18 @@ test('온보딩 함께 체크: anyone, any order; only the checker unchecks; the
   const sh = h.books.WRK.getSheetByName('온보딩 체크');
   assert.deepStrictEqual(sh.data[0], ['ID', '업무 ID', '회차', '단계', '칸', '누가', '언제']);
 });
-test('차례 바꾸기: ask → the other person accepts → the two turns trade people; decline / cancel / rules', () => {
-  const h = fresh();
-  let w = h.as('가나다', { action: 'work.board' });
-  const mine = w.duties.filter(t => t.id === 't0000002')[0];
-  assert.deepStrictEqual(mine.swapWith.map(x => x.id + ':' + x.people.join()), ['t0000003:라마바']);
-  assert.strictEqual(h.as('사아자', { action: 'work.swap', id: 't0000002', otherId: 't0000003' }).code, 'rule');   // not mine
-  let r = h.as('가나다', { action: 'work.swap', id: 't0000002', otherId: 't0000003' });
-  assert.ok(r.ok && r.to === '라마바', JSON.stringify(r));
-  assert.ok(h.mails.some(m => m.to === 'b@example.com' && /차례 바꾸기/.test(m.subject)));
-  assert.strictEqual(h.as('가나다', { action: 'work.swap', id: 't0000002', otherId: 't0000003' }).code, 'rule');   // waits already
-  assert.deepStrictEqual(h.as('가나다', { action: 'work.board' }).duties.filter(t => t.id === 't0000002')[0].swap, { id: r.id, with: '라마바', toMe: false });
-  const home = h.as('라마바', { action: 'home' });
-  assert.deepStrictEqual(home.swaps.map(s => s.from + ':' + s.mine.id + ':' + s.theirs.id), ['가나다:t0000002:t0000003']);
-  assert.strictEqual(h.as('가나다', { action: 'work.swapAnswer', id: r.id, answer: 'accept' }).code, 'rule');   // sender can't accept
-  assert.ok(h.as('라마바', { action: 'work.swapAnswer', id: r.id, answer: 'accept' }).ok);
-  const wk = h.books.WRK.getSheetByName('업무'), head = wk.data[0];
-  const who = id => wk.data.filter(x => x[0] === id)[0][head.indexOf('담당자')];
-  assert.deepStrictEqual([who('t0000002'), who('t0000003')], ['라마바', '가나다']);
-  assert.strictEqual(h.as('라마바', { action: 'work.swapAnswer', id: r.id, answer: 'decline' }).code, 'rule');   // already answered
-  const r2 = h.as('가나다', { action: 'work.swap', id: 't0000003', otherId: 't0000002' });
-  assert.ok(h.as('가나다', { action: 'work.swapAnswer', id: r2.id, answer: 'cancel' }).ok);
-  assert.strictEqual(h.as('라마바', { action: 'home' }).swaps.length, 0);
+test('당번 겹침: 연차·출장 over my whole 주 turn → clash until force; 출장 is written as the word', () => {
+  const h = fresh({ props: { DB_SHEET_ID: 'DBX', ALLOW_PLAIN_TAP: '1' } });
+  h.setNow('2026-11-12T08:55:00+09:00');
+  const cell = (d, c) => h.books.ATT.getSheetByName('2026-11').data[d][c];
+  // 가나다's 주 turn 11/13 covers 11/13–19; work days 13, 16, 17, 18, 19
+  assert.strictEqual(h.as('가나다', { action: 'leave.create', from: '2026-11-16', to: '2026-11-17', kind: 'full' }).clash, undefined);
+  let r = h.as('가나다', { action: 'leave.create', from: '2026-11-13', to: '2026-11-19', kind: 'trip' });
+  assert.deepStrictEqual(r.clash.map(c => c.id), ['t0000002'], JSON.stringify(r));
+  assert.strictEqual(cell(13, 2), '');                                     // nothing written yet
+  r = h.as('가나다', { action: 'leave.create', from: '2026-11-13', to: '2026-11-13', kind: 'trip', force: true });
+  assert.ok(r.ok && r.title === '가나다 출장', JSON.stringify(r));
+  assert.strictEqual(cell(13, 2), '출장');
 });
 test('휴가 넣기: written in my 출퇴근 cell (연차 on work days, 반차 keeps the clock-in); overlap refused; only mine removed', () => {
   const h = fresh({ props: { DB_SHEET_ID: 'DBX', ALLOW_PLAIN_TAP: '1' } });

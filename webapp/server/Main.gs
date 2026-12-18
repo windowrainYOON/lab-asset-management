@@ -24,8 +24,6 @@ function actions_() {
   'work.check': { fn: workCheck_ },
   'work.takeover': { fn: workTakeOver_ },
   'work.goal': { fn: workGoal_ },
-  'work.swap': { fn: workSwap_ },
-  'work.swapAnswer': { fn: workSwapAnswer_ },
   'work.guide': { fn: workGuide_ },
   'work.guideCheck': { fn: workGuideCheck_ },
   'stock.search': { fn: stockSearch_ },

@@ -51,26 +51,19 @@ function formatChecks_(checks) {
   return Object.keys(checks).map(function (n) { return (n + ' ' + (checks[n] || '')).trim(); }).join(', ');
 }
 
-/** The 순번 boxes: the members in order, 회차 인원 to a box (the last may be short). */
-function workGroups_(p) {
-  var k = Math.max(1, Math.min(p.perTurn || 1, p.members.length || 1)), out = [];
-  for (var i = 0; i < p.members.length; i += k) out.push(p.members.slice(i, i + k));
-  return out;
-}
-
-function groupOf_(p, name) {
-  var gs = workGroups_(p);
-  for (var i = 0; i < gs.length; i++) if (includesName_(gs[i], name)) return i;
-  return -1;
-}
-
-/** The box after the one that has this turn (the first box when unknown). */
+/** The people after this turn's (2026-12-18, same as the desktop app): from the one after its first
+ * person, the next 회차 인원 in order, wrapping round to the first — every turn has the same head count. */
 function nextGroup_(p, t) {
-  var gs = workGroups_(p);
-  if (!gs.length) return [];
-  var i = -1;
-  (t ? t.people : []).some(function (n) { i = groupOf_(p, n); return i >= 0; });
-  return i < 0 ? gs[0] : gs[(i + 1) % gs.length];
+  var ms = p.members, n = ms.length;
+  if (!n) return [];
+  var k = Math.max(1, Math.min(p.perTurn || 1, n)), i = -1;
+  (t ? t.people : []).some(function (x) {
+    for (var j = 0; j < n; j++) if (includesName_([ms[j]], x)) { i = j; return true; }
+    return false;
+  });
+  var start = i < 0 ? 0 : i + k, out = [];
+  for (var j = 0; j < k; j++) out.push(ms[(start + j) % n]);
+  return out;
 }
 
 /** The days a turn covers: 주 = its date to the day before the next turn, 날짜 = that day,
@@ -329,25 +322,8 @@ function workBoard_(body, member) {
   var count = {};
   guides.forEach(function (g) { count[g.id] = g.steps.length; });
   duties.forEach(function (t) { t.onboarding = count[t.projectId] || 0; });
-  var swaps = [];
-  try { swaps = mySwaps_(member, today); } catch (e) { swaps = []; }
-  addSwapOptions_(d, duties, swaps, member, today);
   return { today: today, projects: cards, owners: owners, mine: mine, overdue: overdue, duties: duties,
-           sprints: mySprints_(member, today), onboardings: guides, swaps: swaps };
-}
-
-/** 차례 바꾸기 on 내 일: each open dated turn of mine gets the turns it could trade with, or the swap that waits. */
-function addSwapOptions_(d, duties, swaps, member, today) {
-  var proj = {};
-  d.projects.forEach(function (p) { proj[p.id] = p; });
-  duties.forEach(function (t) {
-    var p = proj[t.projectId];
-    if (!p || t.state !== 'turn' || t.done || p.unit === 'asneeded') return;
-    var wait = swaps.filter(function (s) { return s.state === '요청' && ((s.mine && s.mine.id === t.id) || (s.theirs && s.theirs.id === t.id)); })[0];
-    if (wait) { t.swap = { id: wait.id, with: wait.toMe ? wait.from : wait.to, toMe: wait.toMe }; return; }
-    var task = d.tasks.filter(function (x) { return x.id === t.id; })[0];
-    if (task) t.swapWith = swapCandidates_(d, p, task, member, today);
-  });
+           sprints: mySprints_(member, today), onboardings: guides };
 }
 
 /** Tasks in a date range (for 일정). Owner duties have no dated tasks. */

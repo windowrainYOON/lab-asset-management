@@ -28,15 +28,44 @@ function leaveList_(body, member) {
   return { leaves: myLeaves_(book_('attendance'), member, today, addDays_(today, 90)), calendar: '' };
 }
 
-/** action leave.create: {from, to, kind} — kind full (work days from..to) | am | pm (one day). */
+/**
+ * 당번 겹침 (2026-12-18): my open 당번 turns these days leave empty — 날짜 단위: the day is in;
+ * 주 단위: every 근무 요일 of the turn's week is in. 필요할 때 never counts. Only a warning.
+ */
+function dutyClash_(member, days, workdays) {
+  var d = workData_(), proj = {}, set = {}, out = [];
+  d.projects.forEach(function (p) { proj[p.id] = p; });
+  days.forEach(function (x) { set[x] = true; });
+  d.tasks.forEach(function (t) {
+    var p = proj[t.projectId];
+    if (!p || p.kind !== 'rotation' || p.unit === 'asneeded' || t.done || !t.date || !includesName_(t.people, member.name)) return;
+    var hit;
+    if (p.unit === 'week') {
+      var need = [];
+      for (var i = 0; i < 7; i++) { var x = addDays_(t.date, i); if (workdays.indexOf(dow_(x)) >= 0) need.push(x); }
+      hit = need.length > 0 && need.every(function (x) { return set[x]; });
+    } else hit = !!set[t.date];
+    if (hit) out.push({ id: t.id, date: t.date, project: p.name, duty: p.duty, unit: p.unit });
+  });
+  return out;
+}
+
+/** action leave.create: {from, to, kind, force} — kind full (work days from..to) | am | pm (one day) | trip
+ * (출장, written as the word). full · trip over my 당번 turn → {clash: [...]} until force (a warning, not a rule). */
 function leaveCreate_(body, member, device) {
-  var kind = LEAVE_WORDS_[body.kind] ? body.kind : 'full';
+  var kind = LEAVE_WORDS_[body.kind] || body.kind === 'trip' ? body.kind : 'full';
   var from = String(body.from || ''), to = String(body.to || body.from || '');
   if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to)) throw fail_('날짜를 골라 주세요.', 'rule');
-  if (kind !== 'full') to = from;
+  if (kind !== 'full' && kind !== 'trip') to = from;
   if (to < from) throw fail_('끝나는 날이 시작하는 날보다 앞이에요.', 'rule');
   if (dateOf_(to) - dateOf_(from) > 30 * 86400000) throw fail_('한 번에 31일까지 넣을 수 있어요.', 'rule');
   if (from < addDays_(today_(), -7)) throw fail_('일주일보다 지난 휴가는 데스크톱 앱에서 넣어 주세요.', 'rule');
+  if ((kind === 'full' || kind === 'trip') && !body.force) {
+    var all = [];
+    for (var a = from; a <= to; a = addDays_(a, 1)) all.push(a);
+    var hits = dutyClash_(member, all, attSettings_(book_('attendance')).workdays);
+    if (hits.length) return { clash: hits };
+  }
   return withLock_(function () {
     var book = book_('attendance'), s = attSettings_(book), off = offDays_(from, to);
     var days = [];
@@ -46,12 +75,12 @@ function leaveCreate_(body, member, device) {
     var clash = slots.filter(function (x) { return leaveKind_(x.value); })[0];
     if (clash) throw fail_('그 날짜에 이미 내 휴가가 있어요 (' + clash.ymd.slice(5).replace('-', '/') + ' ' + LEAVE_WORDS_[leaveKind_(clash.value)] + ').', 'rule');
     slots.forEach(function (x) {
-      var nv = withLeave_(inOf_(x.value), kind);
+      var nv = kind === 'trip' ? '출장' : withLeave_(inOf_(x.value), kind);
       audit_(member.name, device, '휴가 넣기', '출퇴근 기록', x.ymd, { value: x.value }, { value: nv });
       setSlot_(x, nv);
     });
     flushRole_('attendance');
-    return { id: from, from: days[0], to: days[days.length - 1], kind: kind, title: member.name + ' ' + LEAVE_WORDS_[kind] };
+    return { id: from, from: days[0], to: days[days.length - 1], kind: kind, title: member.name + ' ' + (kind === 'trip' ? '출장' : LEAVE_WORDS_[kind]) };
   });
 }
 
