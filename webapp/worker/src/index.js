@@ -14,6 +14,7 @@ export async function run(env, fn, opts = {}) {
     await snap.refresh(env.DB);
     const gas = snap.open();
     gas.verifiedEmail = opts.email || '';
+    gas.ownerEmail = String(env.OWNER_EMAIL || '').toLowerCase();
     const result = fn(makeServer(gas.services()));
     const writes = gas.statements(env.DB, opts.who || '');
     if (!writes.length || opts.dry) return { result, mails: 0 };   // dry: an agent's preview, nothing saved

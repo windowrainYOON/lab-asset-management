@@ -54,9 +54,18 @@ function book_(role) {
   return SpreadsheetApp.openById(id);
 }
 
-/** Lab members from the settings JSON: [{name, email, english}]. */
+/** The lab owner account (Worker secret OWNER_EMAIL), lower case; '' when not set. */
+function ownerEmail_() {
+  return typeof OWNER_EMAIL_ === 'undefined' ? '' : String(OWNER_EMAIL_ || '').toLowerCase();
+}
+
+/** Lab members from the settings JSON: [{name, email, english, manager}]. The member whose e-mail is the
+ * lab owner account always counts as a manager (the way back when no manager is left, README 복구). */
 function members_() {
-  return (config_().members || []).filter(function (m) { return m && m.name; });
+  var owner = ownerEmail_();
+  return (config_().members || []).filter(function (m) { return m && m.name; }).map(function (m) {
+    return owner && !m.manager && String(m.email || '').toLowerCase() === owner ? Object.assign({}, m, { manager: true }) : m;
+  });
 }
 
 function memberByName_(name) {

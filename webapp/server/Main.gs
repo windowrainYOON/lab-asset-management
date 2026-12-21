@@ -58,6 +58,8 @@ function actions_() {
   'duty.card': { fn: dutyCard_ },
   'attendance.set': { fn: attendanceSet_ },
   'budget.lab': { fn: budgetLab_ },
+  'link.approve': { fn: linkApprove_ },
+  'link.reject': { fn: linkReject_ },
   'cache.clear': { fn: function () { clearCaches_(); return { cleared: true }; } }
   };
 }

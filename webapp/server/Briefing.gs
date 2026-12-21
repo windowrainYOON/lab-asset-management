@@ -284,7 +284,10 @@ function home_(body, member) {
   if (member.manager && out.lab) {
     try { out.lab.attendance = labAttendance_(member); } catch (e) { out.lab.attendance = { error: '불러오지 못함' }; }
   }
-  if (member.manager) out.manager = true;
+  if (member.manager) {
+    out.manager = true;
+    try { out.links = waitingLinks_(); } catch (e) { out.links = []; }   // new Google accounts waiting for approval
+  }
   return out;
 }
 
