@@ -92,10 +92,11 @@ function fresh(extra) {
     }
   }, extra || {}));
   const device = 'dev_' + crypto.randomBytes(6).toString('hex');
-  const r = h.enter({ pin: PIN, device });
+  const r = h.enter({ pin: PIN, device, email: 'tester@example.com' });
   assert.ok(r.ok, JSON.stringify(r));
-  h.as = (member, body) => h.call(Object.assign({ device, key: r.key, member }, body));
-  h.device = device; h.key = r.key;
+  h.keyOf = member => h.run(`entryKey_(${JSON.stringify(device)}, ${JSON.stringify(member)})`);
+  h.as = (member, body) => h.call(Object.assign({ device, key: h.keyOf(member), member }, body));
+  h.device = device; h.key = h.keyOf('가나다');
   return h;
 }
 
@@ -106,15 +107,21 @@ test('PBKDF2 in the script equals Python/Node pbkdf2', () => {
   const want = crypto.pbkdf2Sync('비밀 번호 ✓', Buffer.from(salt, 'base64'), 2000, 32, 'sha256').toString('base64');
   assert.strictEqual(h.run(`pbkdf2_(${JSON.stringify('비밀 번호 ✓')}, ${JSON.stringify(salt)}, 2000)`), want);
 });
-test('wrong PIN 5 times locks the phone for 10 minutes', () => {
+test('wrong PIN 5 times locks the Google account for 10 minutes, whatever phone ID it sends', () => {
   const h = load({ books: books(), config: CONFIG, ids: IDS, props: { DB_SHEET_ID: 'DBX' } });
-  for (let i = 0; i < 5; i++) assert.strictEqual(h.enter({ pin: 'nope', device: 'phone_000001' }).code, 'wrong_pin');
-  assert.strictEqual(h.enter({ pin: PIN, device: 'phone_000001' }).code, 'locked');
-  assert.ok(h.enter({ pin: PIN, device: 'phone_000002' }).ok);
+  for (let i = 0; i < 5; i++) assert.strictEqual(h.enter({ pin: 'nope', device: 'phone_00000' + i, email: 'x@gmail.com' }).code, 'wrong_pin');
+  assert.strictEqual(h.enter({ pin: PIN, device: 'phone_000009', email: 'x@gmail.com' }).code, 'locked');
+  assert.ok(h.enter({ pin: PIN, device: 'phone_000001', email: 'y@gmail.com' }).ok);
+  assert.strictEqual(h.enter({ pin: PIN, device: 'phone_000001' }).code, 'need_pin');   // no account, no try
+});
+test('30 wrong PINs in the lab lock the password step for everyone (an hour)', () => {
+  const h = load({ books: books(), config: CONFIG, ids: IDS, props: { DB_SHEET_ID: 'DBX' } });
+  for (let i = 0; i < 30; i++) assert.strictEqual(h.enter({ pin: 'nope', device: 'phone_000001', email: 'u' + i + '@gmail.com' }).code, 'wrong_pin');
+  assert.strictEqual(h.enter({ pin: PIN, device: 'phone_000001', email: 'new@gmail.com' }).code, 'locked');
 });
 test('no lab password set yet → config', () => {
   const h = load({ config: { members: MEMBERS } });
-  assert.strictEqual(h.enter({ pin: 'x', device: 'phone_000009' }).code, 'config');
+  assert.strictEqual(h.enter({ pin: 'x', device: 'phone_000009', email: 'x@gmail.com' }).code, 'config');
 });
 test('the old password-only and name-picking actions are gone', () => {
   const h = fresh();
@@ -127,20 +134,66 @@ test('no key / forged key / other phone → need_pin', () => {
   assert.strictEqual(h.call({ action: 'home', device: 'other_phone1', member: '가나다', key: h.key }).code, 'need_pin');
   assert.ok(h.as('가나다', { action: 'home' }).ok);
 });
-test('Google: password step lists members without e-mail; linking records the phone in 구성원·기기', () => {
+function linkTo(h, email, member, dev, restart) {
+  const g = h.google(email, { device: dev, restart });
+  assert.strictEqual(g.step, 'pin', JSON.stringify(g));
+  const p = h.call({ action: 'google.pin', device: dev, ticket: g.ticket, pin: PIN });
+  assert.ok(p.ok, JSON.stringify(p));
+  return { p, l: h.call({ action: 'google.link', device: dev, ticket: p.ticket, member }) };
+}
+test('Google: own settings e-mail links at once; the key works only for that member', () => {
   const h = fresh();
   const dev = 'phone_g00001';
-  const g = h.google('ga.na@gmail.com', { device: dev });
-  assert.strictEqual(g.step, 'pin');
-  const p = h.call({ action: 'google.pin', device: dev, ticket: g.ticket, pin: PIN });
+  const { p, l } = linkTo(h, 'A@example.com', '가나다', dev);
   assert.deepStrictEqual(p.members.map(x => x.name), ['가나다', '라마바', '사아자']);
   assert.ok(!JSON.stringify(p.members).includes('@'));
-  const l = h.call({ action: 'google.link', device: dev, ticket: p.ticket, member: '가나다' });
   assert.strictEqual(l.member, '가나다');
   const me = h.books.DBX.getSheetByName('구성원·기기').data.find(r => r[0] === '가나다');
   assert.ok(me[2].includes(dev) && me[6] === '활성');
-  assert.deepStrictEqual(h.books.DBX.getSheetByName('Google 계정').data[1].slice(0, 2), ['ga.na@gmail.com', '가나다']);
-  assert.strictEqual(h.google('GA.NA@gmail.com', { device: 'phone_g00002' }).member, '가나다');
+  assert.deepStrictEqual(h.books.DBX.getSheetByName('Google 계정').data[1].slice(0, 2), ['a@example.com', '가나다']);
+  assert.ok(h.call({ action: 'home', device: dev, key: l.key, member: '가나다' }).ok);
+  assert.strictEqual(h.call({ action: 'home', device: dev, key: l.key, member: '라마바' }).code, 'need_pin');   // no posing as others
+  assert.strictEqual(h.google('a@example.com', { device: 'phone_g00002' }).member, '가나다');
+  assert.strictEqual(h.mails.length, 0);
+});
+test('Google: another account waits for a manager; approve lets it in, reject sends it back to the password', () => {
+  const h = fresh({ config: Object.assign(JSON.parse(JSON.stringify(CONFIG)), { members: MEMBERS.map((m, i) => i === 1 ? Object.assign({}, m, { manager: true }) : m) }) });
+  const dev = 'phone_g00001';
+  const { l } = linkTo(h, 'ga.na@gmail.com', '가나다', dev);
+  assert.deepStrictEqual([l.step, l.member, l.key], ['wait', '가나다', undefined]);
+  assert.deepStrictEqual(h.mails.map(m => m.to), ['b@example.com']);
+  assert.ok(/ga\.na@gmail\.com/.test(h.mails[0].body) && /새 계정 연결 요청 · 가나다/.test(h.mails[0].subject));
+  assert.strictEqual(h.google('ga.na@gmail.com', { device: dev }).step, 'wait');
+  // a second pick replaces the waiting request (one per account)
+  const again = linkTo(h, 'ga.na@gmail.com', '사아자', 'phone_g00003', true);
+  assert.strictEqual(again.l.step, 'wait');
+  assert.deepStrictEqual(h.as('라마바', { action: 'home' }).links.map(x => x.name + ':' + x.email), ['사아자:ga.na@gmail.com']);
+  assert.ok(!h.as('가나다', { action: 'home' }).links);                                   // not a manager
+  assert.strictEqual(h.as('가나다', { action: 'link.approve', email: 'ga.na@gmail.com' }).code, 'not_manager');
+  assert.deepStrictEqual(h.as('라마바', { action: 'link.approve', email: 'ga.na@gmail.com' }).links, []);
+  const ok = h.google('ga.na@gmail.com', { device: dev });
+  assert.strictEqual(ok.member, '사아자');
+  assert.ok(h.call({ action: 'home', device: dev, key: ok.key, member: '사아자' }).ok);
+  // reject: the request is gone, the account starts at the password again
+  assert.strictEqual(linkTo(h, 'out@gmail.com', '가나다', 'phone_g00004').l.step, 'wait');
+  assert.ok(h.as('라마바', { action: 'link.reject', email: 'out@gmail.com' }).ok);
+  assert.strictEqual(h.google('out@gmail.com', { device: 'phone_g00004' }).step, 'pin');
+  assert.strictEqual(h.as('라마바', { action: 'link.reject', email: 'out@gmail.com' }).code, 'gone');
+  const audit = h.books.DBX.getSheetByName('감사로그').data.map(r => r[3]);
+  for (const a of ['Google 연결 요청', 'Google 연결 승인', 'Google 연결 거절']) assert.ok(audit.includes(a), a);
+});
+test('the lab owner account (OWNER_EMAIL) counts as a manager: gets the mail, can approve', () => {
+  const h = fresh();                                     // no manager in the settings
+  h.ctx.OWNER_EMAIL_ = 'C@example.com';                  // 사아자's address
+  linkTo(h, 'ga.na@gmail.com', '가나다', 'phone_g00001');
+  assert.deepStrictEqual(h.mails.map(m => m.to), ['c@example.com']);
+  assert.strictEqual(h.as('사아자', { action: 'home' }).links.length, 1);
+  assert.ok(h.as('사아자', { action: 'link.approve', email: 'ga.na@gmail.com' }).ok);
+});
+test('old keys (no member in them) ask to sign in again', () => {
+  const h = fresh();
+  const old = h.run(`(function () { var p = ${JSON.stringify(h.device)} + '.1'; return p + '.' + sign_(p); })()`);
+  assert.strictEqual(h.call({ action: 'home', device: h.device, key: old, member: '가나다' }).code, 'need_pin');
 });
 test('unknown name → need_member', () => {
   assert.strictEqual(fresh().as('외부인', { action: 'home' }).code, 'need_member');
@@ -149,9 +202,9 @@ test('PIN changed with "keep phones" off (version up) → phones must enter agai
   const h = fresh();
   const cfg = JSON.parse(JSON.stringify(CONFIG)); cfg.webapp.pin = pinRecord('new-pin', 2);
   h.setConfig(cfg);
-  assert.strictEqual(h.as('가나다', { action: 'home' }).code, 'need_pin');
-  assert.strictEqual(h.enter({ pin: PIN, device: h.device }).code, 'wrong_pin');
-  assert.ok(h.enter({ pin: 'new-pin', device: h.device }).ok);
+  assert.strictEqual(h.call({ action: 'home', device: h.device, key: h.key, member: '가나다' }).code, 'need_pin');   // key made before
+  assert.strictEqual(h.enter({ pin: PIN, device: h.device, email: 'x@gmail.com' }).code, 'wrong_pin');
+  assert.ok(h.enter({ pin: 'new-pin', device: h.device, email: 'x@gmail.com' }).ok);
 });
 test('PIN changed with "keep phones" on (same version) → phones stay in', () => {
   const h = fresh();
@@ -667,7 +720,7 @@ test('batch answers several reads in one call, refuses writes', () => {
 });
 test('an empty web app DB gets its tabs when first needed', () => {
   const h = load({ books: { DBX: {} }, config: CONFIG, props: { DB_SHEET_ID: 'DBX' } });
-  const g = h.google('ga.na@gmail.com', { device: 'phone_g00001' });
+  const g = h.google('b@example.com', { device: 'phone_g00001' });
   assert.strictEqual(g.step, 'pin');
   const p = h.call({ action: 'google.pin', device: 'phone_g00001', ticket: g.ticket, pin: PIN });
   assert.ok(h.call({ action: 'google.link', device: 'phone_g00001', ticket: p.ticket, member: '라마바' }).ok);

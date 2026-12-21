@@ -201,6 +201,7 @@ export class Gas {
     this.newBooks = [];
     this.outbox = [];
     this.verifiedEmail = '';
+    this.ownerEmail = '';
   }
 
   file(id) {
@@ -230,6 +231,7 @@ export class Gas {
     return {
       console,
       VERIFIED_EMAIL_: self.verifiedEmail,
+      OWNER_EMAIL_: self.ownerEmail,
       Utilities: {
         formatDate,
         getUuid: () => randomUUID(),

@@ -10,7 +10,7 @@ const have = fs.readdirSync(path.join(root, 'server')).filter(f => f.endsWith('.
 const missing = have.filter(f => !ORDER.includes(f));
 if (missing.length) throw new Error('add to ORDER: ' + missing.join(', '));
 const SERVICES = ['Utilities', 'PropertiesService', 'CacheService', 'LockService', 'SpreadsheetApp', 'DriveApp',
-  'Calendar', 'MailApp', 'Logger', 'console', 'VERIFIED_EMAIL_'];
+  'Calendar', 'MailApp', 'Logger', 'console', 'VERIFIED_EMAIL_', 'OWNER_EMAIL_'];
 const ENTRY = ['handle_', 'handleAgent_', 'dutyLayout_', 'buildBriefings', 'briefingMorning', 'checkBriefings', 'sendPendingRequestMails',
   'sendPendingNoticeMails', 'labCalendars_', 'config_', 'HOLIDAY_CALENDARS'];
 let out = '// Made by tools/bundle-worker.js from server/*.gs. Do not edit.\n/* eslint-disable */\n';

@@ -24,9 +24,11 @@ function fresh() {
 const call = (env, body, email) => run(env, s => s.handle_(body), { email, who: body.member || '' }).then(r => r.result);
 const DEV = 'phone-test-0001';
 
-/** Signed in on a phone the way the web app does it: Google, lab password, member. */
+const mailOf = name => sample.options().config.members.find(m => m.name === name).email;
+
+/** Signed in on a phone the way the web app does it: Google (the member's own address), lab password, member. */
 async function enter(env, name, device = DEV) {
-  const g = await call(env, { action: 'google', device }, name + '@test.example');
+  const g = await call(env, { action: 'google', device }, mailOf(name));
   const p = await call(env, { action: 'google.pin', device, ticket: g.ticket, pin: 'test-pin-42' });
   const k = await call(env, { action: 'google.link', device, ticket: p.ticket, member: name });
   assert.ok(k.ok, JSON.stringify(k));
@@ -43,7 +45,7 @@ test('the password-only way in is closed; a signed-in member call reads D1', asy
   assert.ok(r.equipment.length > 0);
 });
 
-test('wrong password count lives on in D1 (5 tries per phone)', async () => {
+test('wrong password count lives on in D1 (5 tries per Google account)', async () => {
   const env = fresh();
   const g = await call(env, { action: 'google', device: DEV }, 'a@test.example');
   for (let i = 0; i < 5; i++) await call(env, { action: 'google.pin', device: DEV, ticket: g.ticket, pin: 'x' });
@@ -87,14 +89,21 @@ test('Google sign-in: account, then lab password, then member; a linked account 
   const p = await call(env, { action: 'google.pin', device: DEV, ticket: g.ticket, pin: 'test-pin-42' });
   assert.ok(p.ok && p.members.length === 12 && p.suggest === '', JSON.stringify(p));
   assert.strictEqual((await call(env, { action: 'google.link', device: DEV, ticket: g.ticket, member: '박지호' })).code, 'need_pin');
+  // not 박지호's own address: waits for a manager (mail to the managers in the outbox)
   const l = await call(env, { action: 'google.link', device: DEV, ticket: p.ticket, member: '박지호' });
-  assert.strictEqual(l.member, '박지호');
-  assert.ok((await call(env, { action: 'home', device: DEV, key: l.key, member: l.member })).ok);
-  // next time, another phone: straight in
+  assert.deepStrictEqual([l.step, l.member], ['wait', '박지호']);
+  assert.match(env.DB.sql.prepare('SELECT msg FROM outbox').all().map(r => r.msg).join(), /새 계정 연결 요청/);
+  assert.strictEqual((await call(env, { action: 'google', device: DEV }, 'jiho.lab@example.org')).step, 'wait');
+  const boss = await enter(env, '김민준', 'phone-boss-0001');                 // the manager, own address: in at once
+  assert.deepStrictEqual((await boss({ action: 'home' })).links.map(x => x.email), ['jiho.lab@example.org']);
+  assert.ok((await boss({ action: 'link.approve', email: 'jiho.lab@example.org' })).ok);
+  // next time, another phone: straight in, and the key only works as 박지호
   const again = await call(env, { action: 'google', device: 'phone-test-0002' }, 'Jiho.Lab@example.org');
   assert.strictEqual(again.member, '박지호');
   assert.ok(again.key.startsWith('phone-test-0002.'));
-  // the member's own mail address is only a suggestion, never a link by itself
+  assert.ok((await call(env, { action: 'home', device: 'phone-test-0002', key: again.key, member: '박지호' })).ok);
+  assert.strictEqual((await call(env, { action: 'home', device: 'phone-test-0002', key: again.key, member: '김민준' })).code, 'need_pin');
+  // the member's own mail address still needs the lab password, then links at once
   const own = await call(env, { action: 'google', device: DEV }, 'member2@example.com');
   assert.strictEqual(own.step, 'pin');
   const p2 = await call(env, { action: 'google.pin', device: DEV, ticket: own.ticket, pin: 'test-pin-42' });
@@ -130,11 +139,11 @@ test('desktop: members see links; only a manager unlinks; renames follow on save
     return res.json();
   };
   const l = await desk('member2@example.com', { op: 'links' });
-  assert.deepStrictEqual(l.links.map(x => [x.email, x.name]), [['이서연@test.example', '이서연']]);
-  assert.strictEqual((await desk('member2@example.com', { op: 'unlink', email: '이서연@test.example' })).code, 'not_manager');
+  assert.deepStrictEqual(l.links.map(x => [x.email, x.name, x.state]), [['member2@example.com', '이서연', '']]);
+  assert.strictEqual((await desk('member2@example.com', { op: 'unlink', email: 'member2@example.com' })).code, 'not_manager');
   assert.ok((await desk('member2@example.com', { op: 'relink', renames: [['이서연', '이서연B']] })).ok);
   assert.strictEqual((await desk('member1@example.com', { op: 'links' })).links[0].name, '이서연B');
-  assert.ok((await desk('member1@example.com', { op: 'unlink', email: '이서연@TEST.example' })).ok);
+  assert.ok((await desk('member1@example.com', { op: 'unlink', email: 'MEMBER2@example.com' })).ok);
   assert.strictEqual((await desk('member1@example.com', { op: 'links' })).links.length, 0);
   const audit = env.DB.sql.prepare("SELECT row FROM logs WHERE tab = '감사로그' AND row LIKE '%Google 연결%'").all();
   assert.strictEqual(audit.length, 2);
@@ -194,4 +203,66 @@ test('stock: one syncing Mac at a time; phone edits wait, become conflicts, get 
   await desk(A, { op: 'stock_put', mac: 'mac-a', conflicts: [{ id: ids[0], cur: '' }] });
   assert.ok((await desk(A, { op: 'stock_resolve', id: ids[0], pick: 'dropbox' })).ok);
   assert.strictEqual((await desk(A, { op: 'stock_pending' })).edits.length, 0);
+});
+
+test('desktop: settings secrets stay on the server; only managers change members and the password', async () => {
+  const env = fresh();
+  await env.DB.batch([env.DB.prepare("INSERT INTO props (k, v) VALUES ('ENTRY_SECRET', 's3cret'), ('SDM_KEY', 'k1'), ('SDM_MAC_KEY', 'k2')")]);
+  const desk = async (email, body, extra) => {
+    const e = Object.assign({}, env, { DEV_DESK_EMAIL: email }, extra || {});
+    const res = await worker.fetch(new Request('http://localhost/api/desk', { method: 'POST', headers: { Authorization: 'Bearer dev' }, body: JSON.stringify(body) }), e, { waitUntil() {} });
+    return res.json();
+  };
+  const real = () => JSON.parse(env.DB.sql.prepare("SELECT text FROM files WHERE id = 'config'").get().text);
+  const hash = real().webapp.pin.hash;
+  // what a Mac reads: no salt / hash, no secret props
+  const got = await desk('member2@example.com', { op: 'file_get', id: 'config' });
+  const cfg = JSON.parse(got.text);
+  assert.deepStrictEqual([cfg.webapp.pin.hash, cfg.webapp.pin.salt], ['server', '']);
+  assert.ok(!got.text.includes(hash));
+  const dump = await desk('member2@example.com', { op: 'dump' });
+  assert.ok(!JSON.stringify(dump).includes(hash) && !JSON.stringify(dump).includes('s3cret'));
+  assert.ok(!dump.props.some(p => ['ENTRY_SECRET', 'SDM_KEY', 'SDM_MAC_KEY'].includes(p.k)));
+  // sending that copy back keeps the real password
+  assert.ok((await desk('member2@example.com', { op: 'file', id: 'config', name: 'cfg', text: got.text })).ok);
+  assert.strictEqual(real().webapp.pin.hash, hash);
+  // a member (not a manager) cannot make themselves a manager or change the password; other settings go through
+  const mine = JSON.parse(got.text);
+  mine.members.find(m => m.email === 'member2@example.com').manager = true;
+  mine.webapp.pin = { salt: 'AAAA', hash: 'BBBB', iterations: 2000, version: 9 };
+  mine.location_sets = [{ name: '새 위치' }];
+  const r = await desk('member2@example.com', { op: 'file', id: 'config', name: 'cfg', text: JSON.stringify(mine) });
+  assert.deepStrictEqual(r.kept, ['members', 'webapp']);
+  assert.ok(!real().members.find(m => m.email === 'member2@example.com').manager);
+  assert.strictEqual(real().webapp.pin.hash, hash);
+  assert.deepStrictEqual(real().location_sets, [{ name: '새 위치' }]);
+  // the old settings are kept for 복구
+  assert.ok(env.DB.sql.prepare("SELECT COUNT(*) AS n FROM logs WHERE book = 'files' AND tab = 'config:이서연'").get().n >= 1);
+  // the manager changes the members list, but not to zero managers
+  const m1 = JSON.parse((await desk('member1@example.com', { op: 'file_get', id: 'config' })).text);
+  m1.members.find(m => m.email === 'member2@example.com').manager = true;
+  assert.deepStrictEqual((await desk('member1@example.com', { op: 'file', id: 'config', name: 'cfg', text: JSON.stringify(m1) })).kept, []);
+  assert.ok(real().members.find(m => m.email === 'member2@example.com').manager);
+  m1.members.forEach(m => { m.manager = false; });
+  const zero = await desk('member1@example.com', { op: 'file', id: 'config', name: 'cfg', text: JSON.stringify(m1) });
+  assert.deepStrictEqual([zero.ok, zero.code], [false, 'rule']);
+  // the lab owner account is a manager even when not in the members list
+  const own = JSON.parse((await desk('boss@lab.example', { op: 'file_get', id: 'config' }, { OWNER_EMAIL: 'Boss@lab.example' })).text);
+  own.members.find(m => m.email === 'member3@example.com').manager = true;
+  assert.deepStrictEqual((await desk('boss@lab.example', { op: 'file', id: 'config', name: 'cfg', text: JSON.stringify(own) }, { OWNER_EMAIL: 'Boss@lab.example' })).kept, []);
+  assert.ok(real().members.find(m => m.email === 'member3@example.com').manager);
+  assert.strictEqual((await desk('stranger@lab.example', { op: 'file_get', id: 'config' })).code, 'not_member');
+});
+
+test('desktop: a Google account waiting for approval is not let in', async () => {
+  const env = fresh();
+  const g = await call(env, { action: 'google', device: DEV }, 'outsider@gmail.com');
+  const p = await call(env, { action: 'google.pin', device: DEV, ticket: g.ticket, pin: 'test-pin-42' });
+  assert.strictEqual((await call(env, { action: 'google.link', device: DEV, ticket: p.ticket, member: '김민준' })).step, 'wait');
+  const desk = async body => (await worker.fetch(new Request('http://localhost/api/desk', { method: 'POST', headers: { Authorization: 'Bearer dev' }, body: JSON.stringify(body) }),
+    Object.assign({}, env, { DEV_DESK_EMAIL: 'outsider@gmail.com' }), { waitUntil() {} })).json();
+  assert.strictEqual((await desk({ op: 'dump' })).code, 'not_member');
+  const links = await worker.fetch(new Request('http://localhost/api/desk', { method: 'POST', headers: { Authorization: 'Bearer dev' }, body: JSON.stringify({ op: 'links' }) }),
+    Object.assign({}, env, { DEV_DESK_EMAIL: 'member1@example.com' }), { waitUntil() {} });
+  assert.deepStrictEqual((await links.json()).links.map(l => [l.email, l.state]), [['outsider@gmail.com', '대기']]);
 });

@@ -211,16 +211,48 @@ async function readBook(env, book) {
   return rows;
 }
 
-/** Keep what only the server makes in the settings JSON when the desktop sends its copy. */
-function mergeConfig(oldText, newText) {
+export const PIN_HIDDEN = 'server';
+const SECRET_PROPS = ['ENTRY_SECRET', 'SDM_KEY', 'SDM_MAC_KEY'];
+const managers = c => (c.members || []).filter(m => m && m.manager).length;
+
+/** The settings JSON as the Macs get it: the lab password's salt and hash stay on the server
+ * (hash = 'server' so the desktop still sees "a password is set"). */
+export function hidePin(text) {
+  let cfg;
+  try { cfg = JSON.parse(text); } catch (e) { return text; }
+  const pin = cfg && cfg.webapp && cfg.webapp.pin;
+  if (!pin || !pin.hash) return text;
+  cfg.webapp = Object.assign({}, cfg.webapp, { pin: Object.assign({}, pin, { salt: '', hash: PIN_HIDDEN }) });
+  return JSON.stringify(cfg);
+}
+
+/** The settings JSON a Mac sends, merged with the server's copy → {text, kept} or {error}.
+ * Keeps what only the server makes; only a manager changes the members list and the web app password;
+ * a change that leaves no manager is refused. */
+export function mergeConfig(oldText, newText, manager) {
   const cfg = JSON.parse(newText);
-  let old = {};
-  try { old = JSON.parse(oldText || '{}'); } catch (e) { /* replace */ }
-  if (old.notice_vote && old.notice_vote.key && !(cfg.notice_vote && cfg.notice_vote.key)) {
-    cfg.notice_vote = Object.assign({}, cfg.notice_vote, { key: old.notice_vote.key });
+  let old = null;
+  try { old = oldText ? JSON.parse(oldText) : null; } catch (e) { old = null; }
+  const kept = [];
+  const o = old || {};
+  if (o.notice_vote && o.notice_vote.key && !(cfg.notice_vote && cfg.notice_vote.key)) {
+    cfg.notice_vote = Object.assign({}, cfg.notice_vote, { key: o.notice_vote.key });
+  }
+  const oldPin = o.webapp && o.webapp.pin;
+  if (cfg.webapp && cfg.webapp.pin && cfg.webapp.pin.hash === PIN_HIDDEN) {   // the copy the Mac got from file_get
+    cfg.webapp = Object.assign({}, cfg.webapp, { pin: oldPin || null });
+  }
+  if (old && !manager) {
+    for (const k of ['members', 'webapp']) {
+      if (JSON.stringify(cfg[k] ?? null) !== JSON.stringify(o[k] ?? null)) kept.push(k);
+      if (k in o) cfg[k] = o[k]; else delete cfg[k];
+    }
+  }
+  if (old && managers(o) > 0 && managers(cfg) === 0) {
+    return { error: '매니저가 한 명은 있어야 해요. 다른 사람을 먼저 매니저로 정해 주세요.' };
   }
   cfg.webapp = Object.assign({}, cfg.webapp, { stock_index: 'stock' });   // the index the desktop sends here
-  return JSON.stringify(cfg);
+  return { text: JSON.stringify(cfg), kept };
 }
 
 export async function desk(request, env, run) {
@@ -234,15 +266,21 @@ export async function desk(request, env, run) {
   const members = cfgRow ? (JSON.parse(cfgRow.text).members || []) : [];
   // Before the first settings file arrives only the lab owner account may send it; after that, members.
   let member = members.find(m => String(m.email || '').toLowerCase() === email);
-  if (!member) {   // a Google account linked on a phone (db tab 'Google 계정': account, name, …)
+  if (!member) {   // a Google account linked on a phone (db tab 'Google 계정': account, name, …, 상태); '대기' = not approved yet
     const t = await env.DB.prepare("SELECT grid FROM tabs WHERE book = 'db' AND tab = 'Google 계정'").first();
-    const row = t && JSON.parse(t.grid).v.slice(1).find(r => String(r[0] || '').toLowerCase() === email);
+    const g = t && JSON.parse(t.grid).v;
+    const st = g ? (g[0] || []).indexOf('상태') : -1;
+    const row = g && g.slice(1).find(r => String(r[0] || '').toLowerCase() === email && !(st >= 0 && r[st] === '대기'));
     member = row && members.find(m => m.name === row[1]);
   }
-  if (!cfgRow && email !== String(env.OWNER_EMAIL || env.DEV_DESK_EMAIL || '').toLowerCase()) {
+  // The lab owner account is always a manager here: the way back when no manager is left (README 복구).
+  const owner = !!env.OWNER_EMAIL && email === String(env.OWNER_EMAIL).toLowerCase();
+  if (owner && member) member = Object.assign({}, member, { manager: true });
+  const manager = owner || !!(member && member.manager);
+  if (!cfgRow && !owner && email !== String(env.DEV_DESK_EMAIL || '').toLowerCase()) {
     return json({ ok: false, error: '처음 설정은 연구실 주인 계정으로 보내 주세요.', code: 'not_owner' }, 403);
   }
-  if (cfgRow && !member) return json({ ok: false, error: '연구실 구성원 목록에 없는 계정이에요: ' + email, code: 'not_member' }, 403);
+  if (cfgRow && !member && !owner) return json({ ok: false, error: '연구실 구성원 목록에 없는 계정이에요: ' + email, code: 'not_member' }, 403);
   const who = member ? member.name : email;
   const body = await request.json();
   const at = new Date().toISOString();
@@ -295,11 +333,13 @@ export async function desk(request, env, run) {
   if (body.op === 'links') {
     const t = await env.DB.prepare("SELECT grid FROM tabs WHERE book = 'db' AND tab = 'Google 계정'").first();
     const rows = t ? JSON.parse(t.grid).v.slice(1) : [];
-    return json({ ok: true, links: rows.filter(r => r[0]).map(r => ({ email: r[0], name: r[1], at: r[2] || '', device: r[3] || '' })) });
+    const st = t ? (JSON.parse(t.grid).v[0] || []).indexOf('상태') : -1;
+    return json({ ok: true, links: rows.filter(r => r[0]).map(r => ({ email: r[0], name: r[1], at: r[2] || '', device: r[3] || '',
+      state: st >= 0 && r[st] === '대기' ? '대기' : '' })) });
   }
   // unlink: managers only (the 구성원 관리 popover). relink: renames / removed members when 구성원 관리 is saved.
   if (body.op === 'unlink' || body.op === 'relink') {
-    if (body.op === 'unlink' && !member.manager) return json({ ok: false, error: '연결은 매니저만 끊을 수 있어요.', code: 'not_manager' }, 403);
+    if (body.op === 'unlink' && !manager) return json({ ok: false, error: '연결은 매니저만 끊을 수 있어요.', code: 'not_manager' }, 403);
     const edit = body.op === 'unlink' ? { unlink: [String(body.email || '')] }
       : { renames: (body.renames || []).map(p => [String(p[0]), String(p[1])]), removed: (body.removed || []).map(String) };
     for (let attempt = 0; ; attempt++) {
@@ -323,30 +363,40 @@ export async function desk(request, env, run) {
       }
     }
   }
-  if (body.op === 'dump') {   // weekly copy on the Mac: everything but the logs, cache and secrets
+  if (body.op === 'dump') {   // weekly copy on the Mac: everything but the logs, cache and secrets (keys, password hash)
     const [tabs, files, props] = await env.DB.batch([
       env.DB.prepare('SELECT book, tab, pos, grid, ver, updated_at, updated_by FROM tabs ORDER BY book, pos'),
       env.DB.prepare("SELECT id, name, mime, text, ver, updated_at FROM files WHERE id NOT LIKE 'calendar:%'"),
       env.DB.prepare('SELECT k, v FROM props')]);
-    return json({ ok: true, at, tabs: tabs.results, files: files.results, props: props.results });
+    return json({ ok: true, at, tabs: tabs.results,
+      files: files.results.map(f => (f.id === 'config' ? Object.assign({}, f, { text: hidePin(f.text) }) : f)),
+      props: props.results.filter(p => !SECRET_PROPS.includes(p.k)) });
   }
   if (body.op === 'file') {
     const id = String(body.id || '');
     if (!/^(config|stock|catalog)$/.test(id)) return json({ ok: false, error: 'unknown file', code: 'bad_request' }, 400);
     let text = String(body.text || '');
     const old = await env.DB.prepare('SELECT text, ver FROM files WHERE id = ?').bind(id).first();
-    if (id === 'config') text = mergeConfig(old && old.text, text);
-    if (old && old.text === text) return json({ ok: true, same: true, ver: old.ver });
-    await env.DB.prepare("INSERT INTO files (id, name, mime, text, ver, updated_at) VALUES (?, ?, 'application/json', ?, 1, ?) " +
+    let kept = [];
+    if (id === 'config') {
+      const m = mergeConfig(old && old.text, text, manager);
+      if (m.error) return json({ ok: false, error: m.error, code: 'rule' }, 409);
+      text = m.text; kept = m.kept;
+    }
+    if (old && old.text === text) return json({ ok: true, same: true, ver: old.ver, kept });
+    const st = [env.DB.prepare("INSERT INTO files (id, name, mime, text, ver, updated_at) VALUES (?, ?, 'application/json', ?, 1, ?) " +
       'ON CONFLICT(id) DO UPDATE SET name = excluded.name, text = excluded.text, ver = files.ver + 1, updated_at = excluded.updated_at')
-      .bind(id, String(body.name || id), text, at).run();
-    return json({ ok: true, ver: old ? old.ver + 1 : 1 });
+      .bind(id, String(body.name || id), text, at)];
+    // the settings before this change (tab = 'config:<who changed it>'), to go back to (README 복구)
+    if (id === 'config' && old) st.push(env.DB.prepare("INSERT INTO logs (book, tab, row, at) VALUES ('files', ?, ?, ?)").bind('config:' + who, old.text, at));
+    await env.DB.batch(st);
+    return json({ ok: true, ver: old ? old.ver + 1 : 1, kept });
   }
   if (body.op === 'file_get') {   // the shared settings live here (2026-12-17): every Mac reads them
     const id = String(body.id || '');
     if (id !== 'config') return json({ ok: false, error: 'unknown file', code: 'bad_request' }, 400);
     const row = await env.DB.prepare('SELECT text, ver FROM files WHERE id = ?').bind(id).first();
-    return json({ ok: true, text: row ? row.text : '', ver: row ? row.ver : 0 });
+    return json({ ok: true, text: row ? hidePin(row.text) : '', ver: row ? row.ver : 0 });
   }
   if (String(body.op || '').startsWith('stock_')) return json(await stockOp(env, body, member, who, at), 200);
   return json({ ok: false, error: 'unknown op', code: 'bad_request' }, 400);

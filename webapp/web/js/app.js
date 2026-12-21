@@ -149,7 +149,7 @@
   // a write → the saved answers it can change (dropped, so the screen asks the server again)
   var TOUCHES = { reservation: ['reservation.', 'home', 'schedule.'], notice: ['notice.', 'home'], order: ['order.', 'home'],
                   tap: ['home', 'attendance.'], request: ['request.', 'home'], work: ['work.', 'home', 'request.'],
-                  leave: ['home', 'schedule.', 'attendance.'] };
+                  leave: ['home', 'schedule.', 'attendance.'], link: ['home'] };
   var saved = readSaved();
   var tracking = null;   // keys a screen's fetcher asked for
   var bypass = false;    // true while a refresh is fetching (skip the saved answers)
@@ -536,8 +536,13 @@
     withGsi(function () {
       google.accounts.id.initialize({ client_id: GOOGLE_ID, callback: function (resp) {
         err.textContent = '';
-        api('google', { credential: resp.credential }).then(function (r) {
-          if (r.key) signedIn(r); else googlePinScreen(r.ticket, r.email);
+        var restart = restartLink;
+        restartLink = false;
+        api('google', { credential: resp.credential, restart: restart }).then(function (r) {
+          if (r.key) { store('lab_wait', null); signedIn(r); }
+          else if (r.step === 'wait') linkWaitScreen(r);
+          else if (store('lab_wait')) linkRejectedScreen(r.ticket, r.email);   // was waiting, now back at the password: rejected
+          else googlePinScreen(r.ticket, r.email);
         }).catch(function (e) { err.textContent = e.message; });
       } });
       google.accounts.id.renderButton(spot, { theme: 'outline', size: 'large', text: 'continue_with', shape: 'rectangular',
@@ -565,7 +570,7 @@
     var label = function () { return chosen ? chosen + '(으)로 시작' : '이름을 골라 주세요'; };
     var btn = el('button.hig-button.hig-button--prominent.hig-button--full.big', { disabled: !chosen, onclick: function () {
       btn.disabled = true;
-      api('google.link', { ticket: r.ticket, member: chosen }).then(signedIn)
+      api('google.link', { ticket: r.ticket, member: chosen }).then(function (x) { if (x.key) signedIn(x); else linkWaitScreen(x); })
         .catch(function (e) { tell('연결하지 못했어요', e.message); btn.disabled = false; });
     } }, label());
     var ul = el('ul.hig-list.m.pick');
@@ -584,6 +589,49 @@
     screen([steps(3), el('div.reg', { style: 'padding-top:20px' }, el('h2.nt', { style: 'text-align:center' }, '누구신가요?'),
       el('p.reg-p', '이 Google 계정을 고른 이름에 연결해요. 메일은 구성원 목록의 주소로 가요.')),
       ul, el('div.bottom-act', btn)], { tab: false });
+  }
+
+  // A Google account that is not the member's own address waits for a manager (2026-12-21).
+  var restartLink = false;   // 처음부터 다시: the next Google sign-in asks for the password and name again
+  function linkWaitScreen(r) {
+    store('lab_wait', r.email || '1');
+    screen([steps(3), el('div.reg', el('span.reg-ic', icon('clock')), el('h2.nt', { style: 'text-align:center' }, '매니저 승인을 기다려요'),
+      el('p.reg-p', r.member + '(으)로 연결해 달라고 매니저에게 알렸어요. 승인되면 바로 들어갈 수 있어요.'), r.email ? el('span.who', r.email) : null),
+      el('div.bottom-act',
+        el('button.hig-button.hig-button--prominent.hig-button--full.big', { type: 'button', onclick: function () { googleScreen(); } }, '승인됐는지 확인'),
+        el('p.reg-p', { style: 'margin-top:14px' }, '버튼을 누르면 Google 로그인을 한 번 더 해요. 다른 이름을 골랐다면 처음부터 다시 하세요.'),
+        el('button.hig-button.hig-button--full', { type: 'button', style: 'margin-top:12px', onclick: function () {
+          restartLink = true; store('lab_wait', null); googleScreen();
+        } }, '처음부터 다시'))], { tab: false });
+  }
+  function linkRejectedScreen(ticket, email) {
+    store('lab_wait', null);
+    screen([steps(2), el('div.reg', el('span.reg-ic', { style: 'background:var(--label-secondary)' }, icon('lock')),
+      el('h2.nt', { style: 'text-align:center' }, '연결이 승인되지 않았어요'),
+      el('p.reg-p', '매니저가 이 요청을 거절했어요. 연구실 사람이 맞다면 매니저에게 직접 물어본 뒤 다시 해 주세요.'), el('span.who', email)),
+      el('div.bottom-act', el('button.hig-button.hig-button--prominent.hig-button--full.big', { type: 'button',
+        onclick: function () { googlePinScreen(ticket, email); } }, '비밀번호부터 다시'))], { tab: false });
+  }
+  /** A manager's 요약, on top while there are any: new Google accounts asking to be linked. */
+  function linkRequests(links) {
+    var rows = [];
+    links.forEach(function (x) {
+      rows.push(row({ icon: 'person', color: 'var(--orange)', title: x.name + '(으)로 연결 요청', wrap: true,
+        sub: [x.email + ' · ' + String(x.at || '').slice(5, 16), el('br'), x.note] }));
+      var busy = function (b) { [].forEach.call(b.parentNode.querySelectorAll('button'), function (y) { y.disabled = true; }); };
+      var decide = function (action, done) {
+        return function (e) {
+          busy(e.currentTarget);
+          api(action, { email: x.email }).then(function () { toast(done); refresh('quiet'); },
+            function (er) { tell('처리하지 못했어요', er.message); refresh('quiet'); });
+        };
+      };
+      rows.push(el('li.hig-list__row', { style: 'justify-content:flex-end' },
+        el('button.hig-button.hig-button--sm.duty-btn.gray', { type: 'button', onclick: decide('link.reject', '거절했어요') }, '거절'),
+        el('button.hig-button.hig-button--sm.hig-button--prominent.duty-btn', { type: 'button', onclick: decide('link.approve', x.name + '(으)로 연결했어요') }, '승인')));
+    });
+    return [sectionHeader('새 계정 연결', el('span.hig-badge', String(links.length))), list(rows),
+      footnote('비밀번호를 맞힌 Google 계정이에요. 모르는 계정이면 거절하세요. 승인하면 그 사람으로 웹앱과 데스크톱 앱을 모두 쓸 수 있어요.')];
   }
 
   // ---------- a tag tap ----------
@@ -869,6 +917,7 @@
     }, function (r) {
       var a = r.attendance || {};
       var out = [];
+      if (Array.isArray(r.links) && r.links.length) out = out.concat(linkRequests(r.links));
       if (r.source && r.source.kind === 'brief') out.push(el('div.bf-src.home', icon('clock', 'hig-icon hig-icon--small'), hm(r.source.made) + ' 요약 · 출근은 실시간 · 당기면 새로 계산'));
       if (a.error) out.push(el('p.empty-note', a.error));
       else {
